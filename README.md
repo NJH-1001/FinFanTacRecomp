@@ -55,6 +55,30 @@ The option is disabled by default and marked experimental. The opening church,
 first battle, four camera rotations, scene fades, battle-condition splash and
 command-menu backdrop have been checked. Later maps still need broader testing.
 
+### Disable Idle Animation
+
+Enable **Disable Idle Animation** in the launcher's **Mods** page to make units
+stand still instead of walking in place while they wait, including under Haste
+or Slow. Walking between tiles, cutscene movement, attacks and every other
+animation are unchanged. It is disabled by default.
+
+Its **Idle style** setting chooses what waiting units do instead:
+
+- **Stand still** (default): units hold the neutral standing frame.
+- **Subtle breathing**: the same standing frame rises and falls by one pixel
+  about every two seconds, out of step from unit to unit. Haste doubles the
+  pace and Slow halves it. This was checked in the first battle with humanoid
+  units; monster and Lucavi idles use the same code but still need in-game
+  testing.
+
+The option patches your disc data as it is read; your disc image is never
+modified. Idle units get their own animation, which holds the neutral standing
+frame. The walk loops that cutscenes use stay unchanged, so units a pre-battle
+scene leaves walking in place keep doing so until the first turn begins, then
+settle into the standing pose. The opening cutscenes and first battle have been
+checked with humanoid units. Monster and Lucavi idles use a similar data-only
+change and still need in-game testing.
+
 ### Rendering and supersampling
 
 Software rendering is the default. **OpenGL with 2x supersampling** has also
