@@ -63,6 +63,54 @@ corrections for the comb-like texture edges, background-gradient seams,
 transition corners and terrain disappearing beneath the widened menu backdrop.
 Vulkan has not received the same live scene verification.
 
+## Supported third-party mods
+
+Some fan mods are distributed as patches against the stock USA disc. Supported
+ones are installed with `tools/known_mods.py`, which needs only the mod's own
+release and the disc you already use. It never builds a patched disc and never
+regenerates or rebuilds the game. It checks your stock dump and the exact mod
+patch. Then it converts the patch into a local package in
+`<exe-dir>/mods/installed/`, which you switch on and off on the launcher's
+**Mods** page like any other mod:
+
+- Changed disc sectors become guarded disc overlays, checked against your
+  stock dump before every launch.
+- Changes to the boot executable become guarded executable patches. The stock
+  executable stays on disc, so the recompiled code still matches what the
+  BIOS loads; only the changed ranges run through the runtime's
+  interpreter/native-overlay path.
+
+The generated package contains data derived from your disc and from the mod.
+Keep it private and do not redistribute it.
+
+| Mod | Key | Patch | Status |
+|---|---|---|---|
+| The Lion War of the Lions 1.02 (Team TLW) | `tlw-1.02` | `The LionWar of the Lions v1.02.ppf` (SHA-256 `24c95dbe…a6ceef`), or its `.7z` release | Boots through the TLW splash, title, New Game and the opening narration to name entry; battle-engine tutorial checked with **Disable Idle Animation** |
+
+```powershell
+python tools/known_mods.py install tlw-1.02 --patch "C:/path/to/The Lion War of the Lions v1.02.7z" --enable
+```
+
+Reading the `.7z` directly requires 7-Zip; otherwise extract the `.ppf` and
+pass that. `--enable` switches the mod on. The installer also checks every
+bundled and installed mod's guarded bytes against what the patch changes. It
+marks a mod as conflicting only on a real collision, and `--enable` then turns
+that mod off. The checks also record the CUE and BIN digests the runtime may
+see. If you move or replace your disc files, run the install again.
+`python tools/known_mods.py uninstall tlw-1.02` removes the package.
+
+TLW works with **Disable Idle Animation**. TLW leaves its hooked BATTLE.BIN
+routines, every call into them and all SEQ animation files untouched. In TLW's
+battle-flow tutorial, waiting humanoid units hold their standing pose with both
+enabled and walk in place without it. The mod's turn-start refresh, which only
+runs during real battle turns, has not yet been exercised under TLW.
+
+**Saves:** TLW saves are not compatible with the unmodified game, and the
+runtime does not yet keep separate memory cards per mod. Back up your memory
+cards (the `saves` folder) before playing TLW, and do not load TLW saves
+without the mod or vanilla saves with it. The optional TLW movie patch, which
+is distributed separately, is not supported yet.
+
 ## Controller compatibility
 
 Player 1 selects a connected controller automatically. The guest controller is
