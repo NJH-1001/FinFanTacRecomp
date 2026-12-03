@@ -62,6 +62,15 @@ stand still instead of walking in place while they wait, including under Haste
 or Slow. Walking between tiles, cutscene movement, attacks and every other
 animation are unchanged. It is disabled by default.
 
+Its **Idle style** setting chooses what waiting units do instead:
+
+- **Stand still** (default): units hold the neutral standing frame.
+- **Subtle breathing**: the same standing frame rises and falls by one pixel
+  about every two seconds, out of step from unit to unit. Haste doubles the
+  pace and Slow halves it. This was checked in the first battle with humanoid
+  units; monster and Lucavi idles use the same code but still need in-game
+  testing.
+
 The option patches your disc data as it is read; your disc image is never
 modified. Idle units get their own animation, which holds the neutral standing
 frame. The walk loops that cutscenes use stay unchanged, so units a pre-battle

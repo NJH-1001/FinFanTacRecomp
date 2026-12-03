@@ -14,9 +14,24 @@ game_id = "SCUS-94221"
 [[feature]]
 id = "still-idle"
 name = "Disable Idle Animation"
-description = "Units stand still instead of walking in place while idle. Movement, cutscene walking, attacks and every other animation are unchanged. Haste and Slow idles are covered too."
+description = "Units stop walking in place while idle: they stand still, or breathe with a subtle rise and fall (Idle style). Movement, cutscene walking, attacks and every other animation are unchanged. Haste and Slow idles are covered too."
 group = "Visual"
 default_enabled = false
+
+[[option]]
+feature = "still-idle"
+id = "style"
+label = "Idle style"
+type = "choice"
+default = "still"
+
+[[option.choice]]
+value = "still"
+label = "Stand still"
+
+[[option.choice]]
+value = "breathing"
+label = "Subtle breathing"
 
 # How this works
 # --------------
@@ -43,6 +58,17 @@ default_enabled = false
 #    Instead, the battle turn dispatcher (0x80070E6C), which runs only under
 #    battle control, now walks the sprite list at every turn start and sends
 #    any unit still on the ID 3 loop (SEQ 6/7) back to its status idle.
+# 5. The "style" option picks what the idle looks like. "still" (default) is
+#    the above. "breathing" keeps the same held frames and adds a slow 1px
+#    rise and fall: the SEQ tick's three "frame is held" exits (0x80086284,
+#    0x800863BC, 0x80086448) branch to a short routine that, for entries
+#    0x0C-0x11 only, sets the sprite's height offset (obj+0x52, which every
+#    new animation resets to 0) from the vsync counter at 0x80045994: up for
+#    half of every 128 frames, 64 under Haste, 256 under Slow, with a phase
+#    taken from the sprite's address so units do not breathe in unison. The
+#    routine lives in the handlers of SEQ opcodes 0xF9 and 0xE5, which no SEQ
+#    file on the disc uses; their jump-table entries now point at the no-op
+#    handler. MON and RUKA idle loops become the same held neutral frame.
 #
 # Offsets are LBA * 2048 + byte on the USA disc, and every patch is guarded by
 # the stock bytes, so a different disc revision applies nothing.
@@ -582,6 +608,7 @@ target = "disc_user"
 offset = 116849784
 expected = "02 06 02 08 08 0a 08 08 02 06 02 08 09 0a 09 08 ff d5"
 replace = "02 06 02 08 02 0a 02 08 02 06 02 08 02 0a 02 08 ff d5"
+when = { style = "still" }
 
 # MON.SEQ: idle loop entry 0x0d (animation 0x6) always frame 0x04
 [[patch]]
@@ -590,6 +617,7 @@ target = "disc_user"
 offset = 116849802
 expected = "04 06 04 08 0a 0a 0a 08 04 06 04 08 0b 0a 0b 08 ff d5"
 replace = "04 06 04 08 04 0a 04 08 04 06 04 08 04 0a 04 08 ff d5"
+when = { style = "still" }
 
 # MON.SEQ: idle loop entry 0x0e (animation 0x7) always frame 0x02
 [[patch]]
@@ -598,6 +626,7 @@ target = "disc_user"
 offset = 116849820
 expected = "02 02 02 04 08 06 08 04 02 02 02 04 09 06 09 04 ff d5"
 replace = "02 02 02 04 02 06 02 04 02 02 02 04 02 06 02 04 ff d5"
+when = { style = "still" }
 
 # MON.SEQ: idle loop entry 0x0f (animation 0x7) always frame 0x04
 [[patch]]
@@ -606,6 +635,7 @@ target = "disc_user"
 offset = 116849838
 expected = "04 02 04 04 0a 06 0a 04 04 02 04 04 0b 06 0b 04 ff d5"
 replace = "04 02 04 04 04 06 04 04 04 02 04 04 04 06 04 04 ff d5"
+when = { style = "still" }
 
 # MON.SEQ: idle loop entry 0x10 (animation 0x8) always frame 0x02
 [[patch]]
@@ -614,6 +644,7 @@ target = "disc_user"
 offset = 116849856
 expected = "02 0a 02 0c 08 0e 08 0c 02 0a 02 0c 09 0e 09 0c ff d5"
 replace = "02 0a 02 0c 02 0e 02 0c 02 0a 02 0c 02 0e 02 0c ff d5"
+when = { style = "still" }
 
 # MON.SEQ: idle loop entry 0x11 (animation 0x8) always frame 0x04
 [[patch]]
@@ -622,6 +653,7 @@ target = "disc_user"
 offset = 116849874
 expected = "04 0a 04 0c 0a 0e 0a 0c 04 0a 04 0c 0b 0e 0b 0c ff d5"
 replace = "04 0a 04 0c 04 0e 04 0c 04 0a 04 0c 04 0e 04 0c ff d5"
+when = { style = "still" }
 
 # RUKA.SEQ: idle loop entry 0x0c (animation 0x6) always frame 0x02
 [[patch]]
@@ -630,6 +662,7 @@ target = "disc_user"
 offset = 116860024
 expected = "02 06 02 08 08 0a 08 08 02 06 02 08 09 0a 09 08 ff d5"
 replace = "02 06 02 08 02 0a 02 08 02 06 02 08 02 0a 02 08 ff d5"
+when = { style = "still" }
 
 # RUKA.SEQ: idle loop entry 0x0d (animation 0x6) always frame 0x04
 [[patch]]
@@ -638,6 +671,7 @@ target = "disc_user"
 offset = 116860042
 expected = "04 06 04 08 0a 0a 0a 08 04 06 04 08 0b 0a 0b 08 ff d5"
 replace = "04 06 04 08 04 0a 04 08 04 06 04 08 04 0a 04 08 ff d5"
+when = { style = "still" }
 
 # RUKA.SEQ: idle loop entry 0x0e (animation 0x7) always frame 0x02
 [[patch]]
@@ -646,6 +680,7 @@ target = "disc_user"
 offset = 116860060
 expected = "02 02 02 04 08 06 08 04 02 02 02 04 09 06 09 04 ff d5"
 replace = "02 02 02 04 02 06 02 04 02 02 02 04 02 06 02 04 ff d5"
+when = { style = "still" }
 
 # RUKA.SEQ: idle loop entry 0x0f (animation 0x7) always frame 0x04
 [[patch]]
@@ -654,6 +689,7 @@ target = "disc_user"
 offset = 116860078
 expected = "04 02 04 04 0a 06 0a 04 04 02 04 04 0b 06 0b 04 ff d5"
 replace = "04 02 04 04 04 06 04 04 04 02 04 04 04 06 04 04 ff d5"
+when = { style = "still" }
 
 # RUKA.SEQ: idle loop entry 0x10 (animation 0x8) always frame 0x02
 [[patch]]
@@ -662,6 +698,7 @@ target = "disc_user"
 offset = 116860096
 expected = "02 0a 02 0c 08 0e 08 0c 02 0a 02 0c 09 0e 09 0c ff d5"
 replace = "02 0a 02 0c 02 0e 02 0c 02 0a 02 0c 02 0e 02 0c ff d5"
+when = { style = "still" }
 
 # RUKA.SEQ: idle loop entry 0x11 (animation 0x8) always frame 0x04
 [[patch]]
@@ -670,4 +707,166 @@ target = "disc_user"
 offset = 116860114
 expected = "04 0a 04 0c 0a 0e 0a 0c 04 0a 04 0c 0b 0e 0b 0c ff d5"
 replace = "04 0a 04 0c 04 0e 04 0c 04 0a 04 0c 04 0e 04 0c ff d5"
+when = { style = "still" }
 
+# BATTLE.BIN 0x8006800c: SEQ opcode 0xF9 (unused) -> the no-op handler, its code is reused below
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 2052108
+expected = "24 4e 08 80"
+replace = "cc 48 08 80"
+when = { style = "breathing" }
+
+# BATTLE.BIN 0x80067fbc: SEQ opcode 0xE5 (unused) -> the no-op handler, its code is reused below
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 2052028
+expected = "8c 4e 08 80"
+replace = "cc 48 08 80"
+when = { style = "breathing" }
+
+# BATTLE.BIN 0x80084e24: breathing: a held idle frame (entries 0x0c-0x11) rises 1px for half of every 128 frames (64 Haste, 256 Slow)
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 2170404
+expected = "ff ff 84 32 80 20 04 00 21 20 96 00 00 14 12 00 03 14 02 00 01 00 45 26 08 00 83 8c 01 00 b2 24 21 18 62 00 00 00 62 90 58 00 63 96 00 16 02 00 03 16 02 00 21 10 43 00 58 00 62 a6 00 14 05 00 08 00 83 8c 03 14 02 00 21 18 62 00 00 00 62 90"
+replace = "dc 01 42 96 00 00 00 00 f4 ff 42 24 06 00 41 2c 0d 00 20 10 42 10 02 00 80 10 02 00 56 07 01 34 06 08 41 00 0f 00 21 30 04 80 03 3c 94 59 63 8c 02 11 12 00 21 18 62 00 06 18 23 00 01 00 63 30 23 18 03 00 52 00 43 a6 31 19 02 08 00 00 00 00"
+when = { style = "breathing" }
+
+# BATTLE.BIN 0x80086284: SEQ tick, held-frame exit -> the breathing code at 0x80084e24
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 2175620
+expected = "8f 00 40 10"
+replace = "e7 fa 40 10"
+when = { style = "breathing" }
+
+# BATTLE.BIN 0x800863bc: SEQ tick, held-frame exit -> the breathing code at 0x80084e24
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 2175932
+expected = "41 00 40 10"
+replace = "99 fa 40 10"
+when = { style = "breathing" }
+
+# BATTLE.BIN 0x80086448: SEQ tick, held-frame exit -> the breathing code at 0x80084e24
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 2176072
+expected = "1e 00 40 10"
+replace = "76 fa 40 10"
+when = { style = "breathing" }
+
+# MON.SEQ: idle loop entry 0x0c (animation 0x6) holds frame 0x02 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116849784
+expected = "02 06"
+replace = "02 00"
+when = { style = "breathing" }
+
+# MON.SEQ: idle loop entry 0x0d (animation 0x6) holds frame 0x04 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116849802
+expected = "04 06"
+replace = "04 00"
+when = { style = "breathing" }
+
+# MON.SEQ: idle loop entry 0x0e (animation 0x7) holds frame 0x02 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116849820
+expected = "02 02"
+replace = "02 00"
+when = { style = "breathing" }
+
+# MON.SEQ: idle loop entry 0x0f (animation 0x7) holds frame 0x04 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116849838
+expected = "04 02"
+replace = "04 00"
+when = { style = "breathing" }
+
+# MON.SEQ: idle loop entry 0x10 (animation 0x8) holds frame 0x02 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116849856
+expected = "02 0a"
+replace = "02 00"
+when = { style = "breathing" }
+
+# MON.SEQ: idle loop entry 0x11 (animation 0x8) holds frame 0x04 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116849874
+expected = "04 0a"
+replace = "04 00"
+when = { style = "breathing" }
+
+# RUKA.SEQ: idle loop entry 0x0c (animation 0x6) holds frame 0x02 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116860024
+expected = "02 06"
+replace = "02 00"
+when = { style = "breathing" }
+
+# RUKA.SEQ: idle loop entry 0x0d (animation 0x6) holds frame 0x04 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116860042
+expected = "04 06"
+replace = "04 00"
+when = { style = "breathing" }
+
+# RUKA.SEQ: idle loop entry 0x0e (animation 0x7) holds frame 0x02 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116860060
+expected = "02 02"
+replace = "02 00"
+when = { style = "breathing" }
+
+# RUKA.SEQ: idle loop entry 0x0f (animation 0x7) holds frame 0x04 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116860078
+expected = "04 02"
+replace = "04 00"
+when = { style = "breathing" }
+
+# RUKA.SEQ: idle loop entry 0x10 (animation 0x8) holds frame 0x02 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116860096
+expected = "02 0a"
+replace = "02 00"
+when = { style = "breathing" }
+
+# RUKA.SEQ: idle loop entry 0x11 (animation 0x8) holds frame 0x04 for the breathing code
+[[patch]]
+feature = "still-idle"
+target = "disc_user"
+offset = 116860114
+expected = "04 0a"
+replace = "04 00"
+when = { style = "breathing" }
