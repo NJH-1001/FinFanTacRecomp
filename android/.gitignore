@@ -1,0 +1,17 @@
+# Gradle / Android Studio output
+/.gradle/
+/build/
+/app/build/
+/app/.cxx/
+/local.properties
+/.idea/
+*.iml
+*.apk
+*.aab
+# SDL3 sources unpacked by tools/android.py prepare
+/third_party/
+# Gradle wrapper scripts and jar (generated locally; use an installed Gradle
+# or `gradle wrapper`)
+/gradlew
+/gradlew.bat
+/gradle/wrapper/gradle-wrapper.jar

@@ -1,0 +1,128 @@
+// Final Fantasy Tactics Recompiled for Android.
+//
+// The native library is the same PSXRecomp runtime the desktop builds use,
+// compiled from the repository's CMakeLists.txt with the NDK. It links the
+// game and OpenBIOS C that `python tools/android.py generate` produced from
+// your own disc, so the APK contains code derived from that disc: build it
+// for yourself and never distribute it.
+
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootProject.file('..').canonicalFile
+def gameVersion = new File(repoRoot, 'VERSION').text.trim()
+def versionParts = gameVersion.tokenize('.').collect { it.isInteger() ? it.toInteger() : 0 }
+while (versionParts.size() < 3) versionParts << 0
+def gameVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2] + 1
+
+def sdlJavaDir = rootProject.file('third_party/SDL3/android-project/app/src/main/java')
+def sdlSourceDir = rootProject.file('third_party/SDL3')
+def runtimeAssetsRoot = layout.buildDirectory.dir('fft-runtime').get().asFile
+def runtimeStageDir = new File(runtimeAssetsRoot, 'runtime')
+def compileCheck = (findProperty('fft.compileCheck') ?: 'false').toString().toBoolean()
+def abis = (findProperty('fft.abis') ?: 'arm64-v8a').toString().split(',')*.trim().findAll { it }
+
+if (!new File(sdlJavaDir, 'org/libsdl/app/SDLActivity.java').isFile()) {
+    throw new GradleException(
+        "SDL3 sources are missing from ${sdlSourceDir}.\n" +
+        "Run: python tools/android.py prepare")
+}
+if (!compileCheck && !new File(repoRoot, 'generated/SCUS_942.21_dispatch.c').isFile()) {
+    throw new GradleException(
+        "Generated game code is missing (${repoRoot}/generated).\n" +
+        "Generate it from your own disc first: " +
+        "python tools/android.py generate --disc <path to your .cue>")
+}
+
+android {
+    namespace 'io.github.finfantacrecomp'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'io.github.finfantacrecomp'
+        minSdk 26
+        targetSdk 35
+        versionCode gameVersionCode
+        versionName gameVersion
+
+        ndk {
+            abiFilters(*abis)
+        }
+        externalNativeBuild {
+            cmake {
+                targets 'psx-runtime'
+                // ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES: 16 KiB-aligned ELF
+                // segments, required on devices with 16 KiB memory pages.
+                arguments '-DANDROID_STL=c++_static',
+                          '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON',
+                          '-DANDROID_PLATFORM=android-26',
+                          "-DPSX_GAME_VERSION=${gameVersion}",
+                          "-DFETCHCONTENT_SOURCE_DIR_SDL3=${sdlSourceDir}",
+                          "-DFFT_ANDROID_RUNTIME_DIR=${runtimeStageDir}",
+                          "-DFFT_ANDROID_COMPILE_CHECK=${compileCheck ? 'ON' : 'OFF'}",
+                          '-DPSX_DEBUG_TOOLS=OFF',
+                          '-DBUILD_TESTING=OFF'
+            }
+        }
+    }
+
+    buildTypes {
+        // A debug-variant native build is unoptimized and far too slow to
+        // play, so the release variant is the one to install. It is signed
+        // with the local Android debug key: this APK is for your own device.
+        release {
+            minifyEnabled false
+            debuggable false
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            externalNativeBuild {
+                cmake {
+                    arguments '-DCMAKE_BUILD_TYPE=RelWithDebInfo'
+                }
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path new File(repoRoot, 'CMakeLists.txt')
+            version '3.22.1+'
+            buildStagingDirectory file('.cxx')
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += sdlJavaDir
+            assets.srcDirs += runtimeAssetsRoot
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+// The runtime data (game.toml, OpenBIOS, mod catalog, icons) is staged by the
+// native build's POST_BUILD step; package it only after that step has run.
+tasks.configureEach { task ->
+    def m = task.name =~ /^merge(\w+)Assets$/
+    if (m.matches()) {
+        task.dependsOn("externalNativeBuild${m.group(1)}")
+    }
+}

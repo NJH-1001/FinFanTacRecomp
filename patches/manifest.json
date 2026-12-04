@@ -36,5 +36,18 @@
     "tools/package_setup_host.sh",
     "tools/verify_beetle_oracle.py",
     "tools/verify_gpu_raster.py"
+  ],
+  "followup_patches": [
+    {
+      "file": "psxrecomp-android.patch",
+      "sha256": "87c8aca710ef36f0635f7ef7e3ad8ebc0cdcced6272d15a0ac5d2ca0cc1e6e41",
+      "paths": [
+        "runtime/include/psx_android.h",
+        "runtime/runtime.cmake",
+        "runtime/src/main.cpp",
+        "runtime/src/psx_android.c",
+        "runtime/src/psx_fiber.c"
+      ]
+    }
   ]
 }
