@@ -99,10 +99,25 @@ index 77d97acb..c8b8984a 100644
          pair_id = 0x123456789ABCDEF0
          captured_bytes = b'\x08\x00\xE0\x03\x00\x00\x00\x00'
 diff --git a/runtime/CMakeLists.txt b/runtime/CMakeLists.txt
-index c506668f..93a0af4a 100644
+index c506668f..13c14482 100644
 --- a/runtime/CMakeLists.txt
 +++ b/runtime/CMakeLists.txt
-@@ -403,6 +403,10 @@ if(BUILD_TESTING)
+@@ -379,6 +379,14 @@ if(BUILD_TESTING)
+     target_include_directories(frame_pacing_test PRIVATE include)
+     add_test(NAME frame_pacing_test COMMAND frame_pacing_test)
+ 
++    # Game speed (60/90/120 FPS): a dilated root counter keeps the music
++    # sequencer's IRQ at the real-time rate; detection needs clear evidence.
++    add_executable(game_speed_test
++        tests/test_game_speed.c src/game_speed.c src/timers.c)
++    target_include_directories(game_speed_test PRIVATE include)
++    target_compile_definitions(game_speed_test PRIVATE PSX_ENABLE_BLOCK_CYCLES=1)
++    add_test(NAME game_speed_test COMMAND game_speed_test)
++
+     add_executable(freeze_dump_policy_test
+         tests/test_freeze_dump_policy.c
+         src/freeze_dump_policy.c)
+@@ -403,6 +411,10 @@ if(BUILD_TESTING)
      target_include_directories(gpu_sw_edges_test PRIVATE src)
      add_test(NAME gpu_sw_edges_test COMMAND gpu_sw_edges_test)
  
@@ -113,7 +128,7 @@ index c506668f..93a0af4a 100644
      add_executable(gpu_vk_upload_alignment_test
          tests/test_gpu_vk_upload_alignment.c)
      target_include_directories(gpu_vk_upload_alignment_test PRIVATE src)
-@@ -502,6 +506,22 @@ if(BUILD_TESTING)
+@@ -502,6 +514,22 @@ if(BUILD_TESTING)
  
      find_package(Python3 COMPONENTS Interpreter)
      if(Python3_Interpreter_FOUND)
@@ -136,7 +151,7 @@ index c506668f..93a0af4a 100644
          add_test(NAME frame_interpolation_context_ownership_test
                   COMMAND ${Python3_EXECUTABLE}
                           ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frame_interpolation_context_ownership.py)
-@@ -651,6 +671,7 @@ if(NOT MSVC AND EXISTS "${BEETLE_LIB}")
+@@ -651,6 +679,7 @@ if(NOT MSVC AND EXISTS "${BEETLE_LIB}")
      add_executable(psx-beetle
          src/beetle_main.cpp
          src/beetle_libretro.cpp
@@ -144,7 +159,7 @@ index c506668f..93a0af4a 100644
          src/beetle_debug_server.c
          src/frame_pacing.c
          src/host_time.c
-@@ -669,6 +690,8 @@ if(NOT MSVC AND EXISTS "${BEETLE_LIB}")
+@@ -669,6 +698,8 @@ if(NOT MSVC AND EXISTS "${BEETLE_LIB}")
  
      target_compile_definitions(psx-beetle PRIVATE
          PSX_BEETLE_BUILD=1
@@ -190,6 +205,18 @@ index b8cea0e3..23550d92 100644
  /* MMX6 native-wide reveal-column tile: rasterize a 16x16 textured tile into the
   * wide surface ONLY (canonical VRAM + hi-res mirror untouched). See definition. */
  void sw_wide_emit_tile(int band_y, int x, int y, int u, int v,
+diff --git a/runtime/include/host_keymap.h b/runtime/include/host_keymap.h
+index c11862d2..ea9b2d7a 100644
+--- a/runtime/include/host_keymap.h
++++ b/runtime/include/host_keymap.h
+@@ -22,6 +22,7 @@ typedef enum HostKeymapAction {
+     HOST_KEYMAP_REWIND,           /* default F8 */
+     HOST_KEYMAP_SAVE_STATE_MENU,  /* default F7 */
+     HOST_KEYMAP_SCANLINES,        /* default F6 */
++    HOST_KEYMAP_GAME_SPEED,       /* default F5: cycle 60/90/120 FPS */
+     HOST_KEYMAP_ACTION_COUNT
+ } HostKeymapAction;
+ 
 diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
 index a1e4645e..43eae197 100644
 --- a/runtime/include/mod_plugins.h
@@ -204,6 +231,35 @@ index a1e4645e..43eae197 100644
  /*
   * Request resize-driven widescreen, capped at the supplied maximum aspect.
   * The current fixed aspect continues to shape the initial game window, so a
+diff --git a/runtime/include/timers.h b/runtime/include/timers.h
+index 3f67ff7c..11a6c589 100644
+--- a/runtime/include/timers.h
++++ b/runtime/include/timers.h
+@@ -29,6 +29,12 @@ void timers_advance(uint32_t cycles);
+  * DELIVERABLE IRQ (unmasked in i_mask + mode-armed). UINT32_MAX if none. */
+ uint32_t timers_cycles_to_irq(uint32_t i_mask);
+ 
++/* Per-counter clock dilation for the game-speed music clock: the counter
++ * counts as if only den/num of the guest cycles had elapsed. 1/1 (the
++ * default, restored by timers_init) is authentic hardware timing. */
++void timers_set_dilation(int timer, uint32_t num, uint32_t den);
++void timers_get_dilation(int timer, uint32_t *num, uint32_t *den);
++
+ /* Legacy coarse tick used by interpreter/oracle builds. */
+ void timers_tick(int cycles);
+ 
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 113ce39a..ecba5145 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -322,6 +322,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
+     ${PSXRECOMP_ROOT}/runtime/src/dma.c
+     ${PSXRECOMP_ROOT}/runtime/src/mdec.c
+     ${PSXRECOMP_ROOT}/runtime/src/timers.c
++    ${PSXRECOMP_ROOT}/runtime/src/game_speed.c
+     ${PSXRECOMP_ROOT}/runtime/src/interrupts.c
+     ${PSXRECOMP_ROOT}/runtime/src/frame_pacing.c
+     ${PSXRECOMP_ROOT}/runtime/src/frame_interpolation.c
 diff --git a/runtime/src/beetle_debug_server.c b/runtime/src/beetle_debug_server.c
 index 9cd7045b..f29ece2d 100644
 --- a/runtime/src/beetle_debug_server.c
@@ -453,6 +509,73 @@ index 06e4d483..b770dd1e 100644
              if (w > 640) w = 640;
              if (h > 512) h = 512;
              for (unsigned y = 0; y < h; y++) {
+diff --git a/runtime/src/debug_server.c b/runtime/src/debug_server.c
+index 0f5fa5d2..8e7bce83 100644
+--- a/runtime/src/debug_server.c
++++ b/runtime/src/debug_server.c
+@@ -45,6 +45,7 @@
+ #include "crash_trace.h"
+ #include "gpu_gl_renderer.h"
+ #include "lockstep.h"
++#include "game_speed.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -11767,6 +11768,46 @@ static void handle_turbo_loads(int id, const char *json)
+              (unsigned long long)g_turbo_loads_frames);
+ }
+ 
++/* game_speed: read-only view of the player game-speed selector and of the
++ * music-clock detection (game_speed.h). key_on_irq is indexed by I_STAT bit
++ * (0 = VBlank, 4..6 = root counters 0..2); music_timer is the counter being
++ * held at real time (-1 = none proven). */
++static void handle_game_speed(int id, const char *json)
++{
++    extern void timers_get_dilation(int timer, uint32_t *num, uint32_t *den);
++    (void)json;
++    GameSpeedStats st;
++    uint32_t num = 1u, den = 1u, cnum = 768u, cden = 1u;
++    game_speed_get_stats(&st);
++    game_speed_ratio(&num, &den);
++    game_speed_spu_cycles_per_frame(&cnum, &cden);
++    char irq[256];
++    int off = 0;
++    for (int i = 0; i < 11 && off < (int)sizeof(irq) - 24; i++)
++        off += snprintf(irq + off, sizeof(irq) - (size_t)off, "%s%llu",
++                        i ? "," : "", (unsigned long long)st.key_on_irq[i]);
++    char dil[96];
++    off = 0;
++    for (int t = 0; t < 3; t++) {
++        uint32_t tn = 1u, td = 1u;
++        timers_get_dilation(t, &tn, &td);
++        off += snprintf(dil + off, sizeof(dil) - (size_t)off, "%s\"%u/%u\"",
++                        t ? "," : "", (unsigned)tn, (unsigned)td);
++    }
++    send_fmt("{\"id\":%d,\"ok\":true,\"level_fps\":%u,\"suspended\":%u,"
++             "\"ratio\":\"%u/%u\",\"spu_cycles_per_frame\":\"%u/%u\","
++             "\"music_timer\":%d,\"timer_dilation\":[%s],"
++             "\"key_on_writes\":%llu,\"key_on_main\":%llu,"
++             "\"key_on_irq\":[%s],\"key_on_irq_multi\":%llu,"
++             "\"note\":\"%s\"}\n",
++             id, (unsigned)game_speed_level_fps(game_speed_level()),
++             (unsigned)game_speed_suspended(), (unsigned)num, (unsigned)den,
++             (unsigned)cnum, (unsigned)cden, game_speed_music_timer(), dil,
++             (unsigned long long)st.key_on_writes,
++             (unsigned long long)st.key_on_main, irq,
++             (unsigned long long)st.key_on_irq_multi, game_speed_music_note());
++}
++
+ /* turbo_audio_sink: opt-in host-output discard while turbo loads run. Guest
+  * SPU state continues advancing; only accelerated playback samples are sunk. */
+ static void handle_turbo_audio_sink(int id, const char *json)
+@@ -13809,6 +13850,7 @@ static const CmdEntry s_commands[] = {
+     { "cdrom_bursts",         handle_cdrom_bursts },
+     { "cdrom_timing",         handle_cdrom_timing },
+     { "turbo_loads",          handle_turbo_loads },
++    { "game_speed",           handle_game_speed },
+     { "turbo_audio_sink",     handle_turbo_audio_sink },
+     { "load_transitions",     handle_load_transitions },
+     { "autocompile_status",   handle_autocompile_status },
 diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
 index 28b694ed..06b47eae 100644
 --- a/runtime/src/gpu.c
@@ -918,11 +1041,307 @@ index 9df1aa5a..2f44b950 100644
      .render_wide_display           = vkb_render_wide_display,
  };
  
+diff --git a/runtime/src/host_keymap.c b/runtime/src/host_keymap.c
+index 848309e2..a001e253 100644
+--- a/runtime/src/host_keymap.c
++++ b/runtime/src/host_keymap.c
+@@ -99,6 +99,8 @@ static void apply_defaults(void) {
+         add_bind(HOST_KEYMAP_SAVE_STATE_MENU, (int)SDLK_F7, (int)SDL_SCANCODE_F7, 0);
+     if (s_actions[HOST_KEYMAP_SCANLINES].count == 0)
+         add_bind(HOST_KEYMAP_SCANLINES, (int)SDLK_F6, (int)SDL_SCANCODE_F6, 0);
++    if (s_actions[HOST_KEYMAP_GAME_SPEED].count == 0)
++        add_bind(HOST_KEYMAP_GAME_SPEED, (int)SDLK_F5, (int)SDL_SCANCODE_F5, 0);
+ }
+ 
+ /* Parse one "Ctrl+Alt+PageUp" token into key+mods. */
+@@ -157,6 +159,7 @@ static HostKeymapAction action_for_key(const char *name) {
+     if (ieq(name, "Rewind")) return HOST_KEYMAP_REWIND;
+     if (ieq(name, "SaveStateMenu")) return HOST_KEYMAP_SAVE_STATE_MENU;
+     if (ieq(name, "Scanlines")) return HOST_KEYMAP_SCANLINES;
++    if (ieq(name, "GameSpeed")) return HOST_KEYMAP_GAME_SPEED;
+     return HOST_KEYMAP_ACTION_COUNT;
+ }
+ 
+diff --git a/runtime/src/interrupts.c b/runtime/src/interrupts.c
+index c8338220..0fce19be 100644
+--- a/runtime/src/interrupts.c
++++ b/runtime/src/interrupts.c
+@@ -188,6 +188,8 @@ extern int g_cosim_dirty_pump_site;
+ 
+ /* Reentrancy guard: prevent interrupt handler from triggering interrupts. */
+ static int in_exception;
++/* I_STAT & I_MASK at delivery of the exception being serviced (0 outside). */
++uint32_t g_irq_context_sources = 0;
+ /* Guest-cycle deadline: IRQ delivery is blocked while psx_get_cycle_count() is
+  * below this. 0 = no cooldown active. Counted in guest cycles (not calls) so both
+  * backends make the identical delivery decision — see the cooldown constants. */
+@@ -833,6 +835,7 @@ void psx_get_freeze_diag(uint64_t *out_total_checks,
+ void interrupts_init(void) {
+     dispatch_count = 0;
+     in_exception = 0;
++    g_irq_context_sources = 0;
+     exception_nest_depth = 0;
+     g_psx_dispatch_depth = 0;
+     total_checks = 0;
+@@ -884,6 +887,7 @@ void interrupts_resync_after_restore(void) {
+      * 8-byte IRQ sections still set csv=0 in boot_state_load. */
+     dispatch_count = 0;
+     in_exception = 0;
++    g_irq_context_sources = 0;
+     exception_nest_depth = 0;
+     last_sio_seq_seen = sio_get_seq();
+     last_sio_progress_cycle = psx_get_cycle_count();
+@@ -1544,6 +1548,10 @@ irq_deliver_eval:
+      * of clearing it (a nested level-2 exit must leave level-1 flagged). */
+     int prev_in_exception = in_exception;
+     in_exception = 1;
++    /* Sources this delivery services (game_speed.c attributes SPU key-ons to
++     * them). Saved/restored like in_exception so nesting stays correct. */
++    const uint32_t prev_irq_context_sources = g_irq_context_sources;
++    g_irq_context_sources = i_stat & i_mask & 0x7FFu;
+     exception_nest_depth++;
+     exception_entries_total++;
+     uint32_t pre_handler_istat = i_stat;  /* snapshot for cooldown decision */
+@@ -2005,6 +2013,7 @@ irq_deliver_eval:
+ 
+     /* Nested delivery: a level-2 exit must leave level-1 flagged. */
+     in_exception = prev_in_exception;
++    g_irq_context_sources = prev_irq_context_sources;
+     if (exception_nest_depth > 0) exception_nest_depth--;
+ 
+     /* Adaptive cooldown: if the handler acknowledged the interrupt (cleared
 diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
-index f1380ff6..ae68c688 100644
+index f1380ff6..d94d3add 100644
 --- a/runtime/src/main.cpp
 +++ b/runtime/src/main.cpp
-@@ -10966,6 +10966,15 @@ int main(int argc, char** argv) {
+@@ -24,6 +24,7 @@
+ #include "psx_rewind.h"
+ #include "psx_savestate_menu.h"
+ #include "host_osd.h"
++#include "game_speed.h"
+ #include "host_keymap.h"
+ #include "png_write.h"       /* png_write_rgb — present_shot readback */
+ #include "overlay_capture.h"
+@@ -1217,6 +1218,7 @@ static int           g_rewind_depth  = 50;  /* local rewind snap count (50/100/1
+ static int           g_rewind_interval = 15; /* frames between snaps (1/4/8/12/15) */
+ static int           g_hotkey_pad_rewind = 1272;       /* select + r3 */
+ static int           g_hotkey_pad_save_state_menu = 2040;/* select + r1 */
++static int           g_hotkey_pad_game_speed = 1528;   /* select + l1 */
+ static uint32_t      g_savestate_input_guard_min_until = 0;
+ static uint32_t      g_savestate_input_guard_max_until = 0;
+ static int           g_headless       = 0;   /* debug/CI frontend: no SDL window/audio */
+@@ -2834,10 +2836,19 @@ static void apply_netplay_local_viewport_aspect(bool netplay_enabled) {
+  * wall-clock pacer double-blocks the vblank callback (present is before the
+  * guest resumes), which shows up as MotK FMV ~30–40 FPS in netplay vs ~50+
+  * offline. Force immediate swaps for the session; restore on soft-exit. */
++/* Guest VBlank period after the player's game speed (60/90/120 FPS). The
++ * stock/mod/PAL base stays in g_guest_frame_period_ms; 0 (uncapped) stays 0. */
++static double effective_guest_frame_period_ms(void) {
++    uint32_t num = 1u, den = 1u;
++    game_speed_ratio(&num, &den);
++    return g_guest_frame_period_ms * (double)den / (double)num;
++}
++
+ static int host_refresh_matches_guest_cadence(void) {
+-    if (g_host_refresh_hz <= 0.0 || g_guest_frame_period_ms <= 0.0)
++    const double guest_period = effective_guest_frame_period_ms();
++    if (g_host_refresh_hz <= 0.0 || guest_period <= 0.0)
+         return 0;
+-    const double guest_hz = 1000.0 / g_guest_frame_period_ms;
++    const double guest_hz = 1000.0 / guest_period;
+     return std::fabs(g_host_refresh_hz - guest_hz) <= guest_hz * 0.02;
+ }
+ 
+@@ -2874,7 +2885,7 @@ static void refresh_host_display_cadence(int force_log, int force_probe) {
+ 
+     g_host_refresh_display_idx = disp_idx;
+     g_host_refresh_hz = host_hz;
+-    g_frame_period_ms = g_guest_frame_period_ms;
++    g_frame_period_ms = effective_guest_frame_period_ms();
+     if (host_refresh_matches_guest_cadence()) {
+         g_frame_period_ms = 1000.0 / host_hz;
+         std::printf("psxrecomp: sync-to-host-refresh: pacing to %.1f Hz panel "
+@@ -3034,6 +3045,88 @@ static void log_present_cadence(void) {
+     }
+ }
+ 
++/* ---- Game speed (60 / 90 / 120 FPS; see game_speed.h) ---- */
++
++/* Present credit: above the panel's refresh only every Nth guest frame is
++ * shown, so 90/120 FPS on a 60 Hz panel does not tear or waste renders. */
++static double s_game_speed_present_credit = 0.0;
++
++static void game_speed_apply_cadence(void) {
++    s_game_speed_present_credit = 0.0;
++    g_frame_period_ms = effective_guest_frame_period_ms();
++    s_frame_pacer = FramePacer{ 0 };  /* re-anchor at the new period */
++    refresh_host_display_cadence(1, 1);
++    log_present_cadence();
++}
++
++static void game_speed_announce(void) {
++    char msg[96];
++    const unsigned fps = game_speed_level_fps(game_speed_level());
++    if (game_speed_level() == GAME_SPEED_LEVEL_60) {
++        std::snprintf(msg, sizeof(msg), "Speed: 60 FPS");
++    } else if (game_speed_suspended() & GAME_SPEED_SUSPEND_XA) {
++        std::snprintf(msg, sizeof(msg), "Speed: %u FPS (resumes after the movie)",
++                      fps);
++    } else {
++        std::snprintf(msg, sizeof(msg), "Speed: %u FPS - %s", fps,
++                      game_speed_music_note());
++    }
++    host_osd_push(msg, 1800);
++}
++
++static void game_speed_cycle_hotkey(void) {
++    if (psx_netplay_active()) {
++        host_osd_push("Game speed is unavailable in netplay", 1500);
++        return;
++    }
++    (void)game_speed_cycle();
++    game_speed_apply_cadence();
++    (void)game_speed_update();
++    game_speed_announce();
++}
++
++/* Once per guest VBlank: hold authentic speed where the guest clock must stay
++ * authentic, and keep the music-clock counter in step with detection. */
++static void game_speed_on_vblank(void) {
++    static int xa_hold = 0;
++    if (cdrom_xa_stream_active())
++        xa_hold = 90;           /* bridge gaps between XA sectors/movies */
++    else if (xa_hold > 0)
++        xa_hold--;
++    uint32_t reasons = 0;
++    if (psx_netplay_active()) reasons |= GAME_SPEED_SUSPEND_NETPLAY;
++    if (psx_selfcheck_resim_active()) reasons |= GAME_SPEED_SUSPEND_RESIM;
++    if (xa_hold > 0) reasons |= GAME_SPEED_SUSPEND_XA;
++    const int ratio_changed = game_speed_set_suspended(reasons);
++    if (ratio_changed)
++        game_speed_apply_cadence();
++    const int clock_changed = game_speed_update();
++    if (game_speed_level() != GAME_SPEED_LEVEL_60 &&
++        !(reasons & GAME_SPEED_SUSPEND_NETPLAY) &&
++        (ratio_changed || (clock_changed && game_speed_active())))
++        game_speed_announce();
++}
++
++/* 1 when this guest frame should not be presented at the current speed. */
++static int game_speed_skip_present(void) {
++    if (!game_speed_active() || g_frame_period_ms <= 0.0 ||
++        present_vsync_owns_cadence()) {
++        s_game_speed_present_credit = 0.0;
++        return 0;
++    }
++    const double host_hz = g_host_refresh_hz > 0.0 ? g_host_refresh_hz : 60.0;
++    const double guest_hz = 1000.0 / g_frame_period_ms;
++    if (guest_hz <= host_hz * 1.02) {
++        s_game_speed_present_credit = 0.0;
++        return 0;
++    }
++    s_game_speed_present_credit += host_hz / guest_hz;
++    if (s_game_speed_present_credit < 1.0)
++        return 1;
++    s_game_speed_present_credit -= 1.0;
++    return 0;
++}
++
+ static void netplay_host_present_uncap(void) {
+     g_netplay_vsync_forced_off = 1;
+     apply_present_cadence();
+@@ -3206,6 +3299,18 @@ static void sdl_audio_pump(bool discard_output = false) {
+     static uint64_t last_cycles = 0;
+     static uint64_t cycle_carry = 0;
+     const uint64_t now_cycles = psx_cycle_count;
++    /* Game speed (game_speed.h): above 1x the SPU runs in its own real-time
++     * clock domain -- 768 * ratio guest cycles per output frame -- so pitch,
++     * envelopes and the host ring stay at 44.1 kHz of wall time. 1x is the
++     * exact 768-cycle budget above. carry is in den-scaled cycles. */
++    uint32_t spu_cpf_num = 768u, spu_cpf_den = 1u;
++    game_speed_spu_cycles_per_frame(&spu_cpf_num, &spu_cpf_den);
++    static uint32_t last_cpf_num = 768u, last_cpf_den = 1u;
++    if (spu_cpf_num != last_cpf_num || spu_cpf_den != last_cpf_den) {
++        cycle_carry = 0;
++        last_cpf_num = spu_cpf_num;
++        last_cpf_den = spu_cpf_den;
++    }
+     if (g_audio_cycle_resync) {
+         last_cycles = now_cycles;
+         cycle_carry = 0;
+@@ -3217,10 +3322,10 @@ static void sdl_audio_pump(bool discard_output = false) {
+         return;
+     }
+     if (last_cycles == 0) last_cycles = now_cycles;
+-    uint64_t delta = (now_cycles - last_cycles) + cycle_carry;
++    uint64_t delta = (now_cycles - last_cycles) * spu_cpf_den + cycle_carry;
+     last_cycles = now_cycles;
+-    int frames = (int)(delta / 768u);
+-    cycle_carry = delta % 768u;
++    int frames = (int)(delta / spu_cpf_num);
++    cycle_carry = delta % spu_cpf_num;
+     if (frames <= 0) return;
+     if (frames > 2048 && !netplay) {
+         /* Offline: a burst beyond one buffer (e.g. right after an unmute or a
+@@ -6228,6 +6333,15 @@ static void rewind_poll_toggle_buttons(void) {
+     was_down = down;
+ }
+ 
++/* Controller: Select + L1 cycles 60 -> 90 -> 120 FPS (edge-triggered). */
++static void game_speed_poll_pad_buttons(void) {
++    static int was_down;
++    const int down = hotkey_pad_binding_down(g_hotkey_pad_game_speed);
++    if (down && !was_down && !psx_rewind_is_open() && !savestate_menu_open)
++        game_speed_cycle_hotkey();
++    was_down = down;
++}
++
+ static void savestate_menu_poll_toggle_buttons(void) {
+     static int was_down;
+     int down = hotkey_pad_binding_down(g_hotkey_pad_save_state_menu);
+@@ -6610,6 +6724,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+                                                  (int)mod)) {
+                     fps_telemetry_toggle();
+                 }
++                else if (!key_repeat &&
++                         host_keymap_match_event(HOST_KEYMAP_GAME_SPEED,
++                                                 (int)key, (int)scancode,
++                                                 (int)mod)) {
++                    game_speed_cycle_hotkey();
++                }
+                 else if (!key_repeat &&
+                          host_keymap_match_event(HOST_KEYMAP_SCANLINES,
+                                                  (int)key, (int)scancode,
+@@ -6663,6 +6783,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+         }
+         savestate_menu_poll_toggle_buttons();
+         rewind_poll_toggle_buttons();
++        game_speed_poll_pad_buttons();
+         psx_rewind_note_frame();
+         psx_rewind_present_tick((uint32_t)SDL_GetTicks());
+         if (savestate_menu_open)
+@@ -6832,6 +6953,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+     }
+ #endif
+ 
++    game_speed_on_vblank();
++
+     if (g_headless) {
+         ep.skip_pace = 1;
+         return ep;
+@@ -7000,6 +7123,11 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+      * the actual wide compositor remains disengaged until game entry. */
+     update_adaptive_widescreen();
+ 
++    /* Game speed above the panel refresh: pace every guest frame (above) but
++     * present only as often as the display can show. */
++    if (game_speed_skip_present())
++        return ep;
++
+     /* Depth24 GP1(07h) retarget (MotK intro→crawl): keep the prior Swap for a
+      * few vblanks so stale trailing VRAM never flashes on the right edge.
+      * Must tick every present — gpu.c arms s_d24_present_hold and also
+@@ -10966,6 +11094,15 @@ int main(int argc, char** argv) {
      psx_game_codegen_forward_if_built(argc, argv);
  #endif
  
@@ -938,6 +1357,145 @@ index f1380ff6..ae68c688 100644
      /* Install crash handlers early so they catch issues during init too.
       * Writes psx_last_run_report.json on signal/SEH/atexit/fail-fast. */
      psx_crash_trace_install_handlers();
+@@ -13430,6 +13567,7 @@ session_reboot:
+     if (g_audio_spu_hq)
+         std::fprintf(stdout, "psxrecomp: SPU float-shadow enabled (verified-enhancement)\n");
+     spu_init();
++    game_speed_install();
+     cdrom_init(disc_path_str.empty() ? NULL : disc_path_str.c_str());
+ 
+     /* A disc was requested but nothing mounted. cdrom_init() is non-fatal here
+diff --git a/runtime/src/spu.c b/runtime/src/spu.c
+index 0e3c0340..fb318b32 100644
+--- a/runtime/src/spu.c
++++ b/runtime/src/spu.c
+@@ -909,7 +909,13 @@ static int16_t voice_next_sample(int idx) {
+     return (int16_t)shaped;
+ }
+ 
++/* Optional host observer of guest KON writes (game_speed.c uses it to find
++ * which interrupt ticks the music sequencer). Never alters SPU behaviour. */
++void (*g_spu_key_on_observer)(uint32_t voice_mask) = NULL;
++
+ static void key_on(uint32_t mask) {
++    if (mask && g_spu_key_on_observer)
++        g_spu_key_on_observer(mask);
+     for (int i = 0; i < SPU_VOICE_COUNT; i++) {
+         if (!(mask & (1u << i))) continue;
+         SpuVoice *v = &voices[i];
+diff --git a/runtime/src/timers.c b/runtime/src/timers.c
+index 8e6f770d..c66f4b36 100644
+--- a/runtime/src/timers.c
++++ b/runtime/src/timers.c
+@@ -49,6 +49,19 @@ typedef struct {
+ static Timer timers[3];
+ static uint32_t timer_frac[3];
+ 
++/* Per-counter clock dilation (game_speed.c): the counter sees `den` clock
++ * cycles for every `num` guest cycles, so at a 1.5x or 2x game speed one
++ * counter can keep counting at the real-time rate. 1/1 is authentic and takes
++ * the original code paths unchanged. While dilated, timer_frac[] holds
++ * progress toward the next tick in units of den-scaled cycles (one tick =
++ * divisor * num units). */
++static uint32_t timer_dil_num[3] = { 1u, 1u, 1u };
++static uint32_t timer_dil_den[3] = { 1u, 1u, 1u };
++
++static int timer_dilated(int t) {
++    return timer_dil_num[t] != timer_dil_den[t];
++}
++
+ /* Always-on RootCounter/Timer IRQ-fire telemetry (Tomba 2 RCnt-wait diag):
+  * counts how many times each timer raised its IRQ. If a game spins on an
+  * RCnt-based wait that never completes, the matching counter here stays flat
+@@ -73,6 +86,35 @@ extern void psx_irq_raise(uint32_t bit, uint32_t detail);
+ void timers_init(void) {
+     memset(timers, 0, sizeof(timers));
+     memset(timer_frac, 0, sizeof(timer_frac));
++    for (int t = 0; t < 3; t++) {
++        timer_dil_num[t] = 1u;
++        timer_dil_den[t] = 1u;
++    }
++}
++
++/* Forward: cycles per count for the counter's current clock source. */
++static uint32_t timer_divisor(int t);
++
++void timers_set_dilation(int t, uint32_t num, uint32_t den) {
++    if (t < 0 || t > 2 || num == 0u || den == 0u) return;
++    if (num == timer_dil_num[t] && den == timer_dil_den[t]) return;
++    /* Carry the fractional progress toward the next count across the change
++     * instead of dropping it: progress = frac / (divisor * num_old) in the
++     * dilated domain, frac / divisor in the authentic one. */
++    const uint64_t div = timer_divisor(t);
++    const uint64_t old_unit = div * (timer_dilated(t) ? timer_dil_num[t] : 1u);
++    const uint64_t new_unit = div * (num != den ? num : 1u);
++    uint64_t frac = ((uint64_t)timer_frac[t] * new_unit) / (old_unit ? old_unit : 1u);
++    if (frac >= new_unit) frac = new_unit ? new_unit - 1u : 0u;
++    timer_frac[t] = (uint32_t)frac;
++    timer_dil_num[t] = num;
++    timer_dil_den[t] = den;
++}
++
++void timers_get_dilation(int t, uint32_t *num, uint32_t *den) {
++    if (t < 0 || t > 2) return;
++    if (num) *num = timer_dil_num[t];
++    if (den) *den = timer_dil_den[t];
+ }
+ 
+ void timers_get_snapshot(uint16_t counter[3], uint32_t mode[3],
+@@ -190,7 +232,22 @@ static void timer_advance_counts(int t, uint32_t ticks) {
+     }
+ }
+ 
++static void timer_advance_dilated(int t, uint32_t cycles, uint32_t divisor) {
++    if (divisor == 0) divisor = 1;
++    const uint64_t unit = (uint64_t)divisor * timer_dil_num[t];
++    const uint64_t total = (uint64_t)timer_frac[t] +
++                           (uint64_t)cycles * timer_dil_den[t];
++    const uint64_t ticks = total / unit;
++    timer_frac[t] = (uint32_t)(total % unit);
++    if (ticks != 0)
++        timer_advance_counts(t, (uint32_t)ticks);
++}
++
+ static void timer_advance_divided(int t, uint32_t cycles, uint32_t divisor) {
++    if (timer_dilated(t)) {
++        timer_advance_dilated(t, cycles, divisor);
++        return;
++    }
+     if (divisor == 0) divisor = 1;
+     uint32_t total = timer_frac[t] + cycles;
+     uint32_t ticks = total / divisor;
+@@ -207,7 +264,10 @@ void timers_advance(uint32_t cycles) {
+         if (t == 2 && (src == 2 || src == 3)) {
+             timer_advance_divided(t, cycles, 8);
+         } else if (timer_uses_sysclk(t)) {
+-            timer_advance_counts(t, cycles);
++            if (timer_dilated(t))
++                timer_advance_dilated(t, cycles, 1);
++            else
++                timer_advance_counts(t, cycles);
+         } else if (t == 1) {
+             /* Timer 1 HBlank clock. NTSC has about 263 HBlanks per frame. */
+             timer_advance_divided(t, cycles, 2146);
+@@ -260,7 +320,16 @@ uint32_t timers_cycles_to_irq(uint32_t i_mask) {
+         /* cycles = ticks*div - frac (frac cycles already accumulated toward the
+          * next tick on divided timers; 0 on sysclk timers). Clamp on overflow. */
+         uint64_t cyc = (uint64_t)ticks * (uint64_t)div;
+-        if (cyc > (uint64_t)timer_frac[t]) cyc -= (uint64_t)timer_frac[t];
++        if (timer_dilated(t)) {
++            /* Dilated: ticks*div*num scaled units remain, minus progress, and
++             * each guest cycle supplies den units. Round UP so advancing by
++             * the result lands exactly on the IRQ (never short of it, which
++             * would let the slicer re-request a zero-length slice). */
++            uint64_t units = cyc * timer_dil_num[t];
++            units = units > (uint64_t)timer_frac[t]
++                  ? units - (uint64_t)timer_frac[t] : 0u;
++            cyc = (units + timer_dil_den[t] - 1u) / timer_dil_den[t];
++        } else if (cyc > (uint64_t)timer_frac[t]) cyc -= (uint64_t)timer_frac[t];
+         else cyc = 0;
+         if (cyc > 0xFFFFFFFFu) cyc = 0xFFFFFFFFu;
+         if ((uint32_t)cyc < best) best = (uint32_t)cyc;
 diff --git a/runtime/tests/test_dirty_text_continuation_guards.py b/runtime/tests/test_dirty_text_continuation_guards.py
 index 56aa21ea..108cf1a1 100644
 --- a/runtime/tests/test_dirty_text_continuation_guards.py
@@ -1638,6 +2196,118 @@ new file mode 100644
 +          }
 + 
 +          if(!(SPUControl & 0x8000))
+diff --git a/runtime/include/game_speed.h b/runtime/include/game_speed.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/include/game_speed.h
+@@ -0,0 +1,107 @@
++/*
++ * game_speed.h — player-selectable game speed (60 / 90 / 120 guest frames per
++ * second) that leaves music at its authored tempo and pitch.
++ *
++ * Speed is a wall-clock knob: the whole guest machine runs 1x, 1.5x or 2x
++ * faster against the host clock. Music would follow it, because a PS1 music
++ * sequencer is guest code ticked by a guest interrupt. Two things keep it at
++ * 1x instead:
++ *
++ *  1. Audio clock domain. While a faster speed is active, the SPU is rendered
++ *     on wall-clock time (768 * ratio guest cycles per 44.1 kHz output frame)
++ *     instead of guest time, so sample playback, pitch and envelopes stay real
++ *     time and the host audio ring never overflows.
++ *
++ *  2. Sequencer clock. The runtime watches which interrupt was being serviced
++ *     when the game keyed SPU voices on. When one root counter accounts for
++ *     the sequencer's key-ons (the usual libsnd / Square driver arrangement),
++ *     that counter alone is slowed by the same ratio, so its IRQ -- and the
++ *     sequencer it ticks -- keeps firing at the real-time rate while the rest
++ *     of the game runs faster.
++ *
++ * If the evidence does not single out a root counter (for example a driver
++ * ticked from VBlank), no counter is touched: music then keeps its pitch but
++ * plays at the game's tempo, and the status says so. Nothing is guessed.
++ *
++ * Faster speeds are suspended (effective 1x) under netplay, self-check replay
++ * and while an XA stream is playing, because those are clocked by the guest
++ * and must stay authentic (FMV audio/video sync).
++ */
++#ifndef PSX_GAME_SPEED_H
++#define PSX_GAME_SPEED_H
++
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++enum {
++    GAME_SPEED_LEVEL_60 = 0,
++    GAME_SPEED_LEVEL_90 = 1,
++    GAME_SPEED_LEVEL_120 = 2,
++    GAME_SPEED_LEVEL_COUNT = 3
++};
++
++/* Suspension reasons (bitmask). Any set reason forces an effective 1x. */
++enum {
++    GAME_SPEED_SUSPEND_NETPLAY = 1u << 0,
++    GAME_SPEED_SUSPEND_XA = 1u << 1,
++    GAME_SPEED_SUSPEND_RESIM = 1u << 2
++};
++
++/* Selected level, regardless of suspension. */
++int      game_speed_level(void);
++/* Nominal frames per second of a level (60, 90, 120). */
++uint32_t game_speed_level_fps(int level);
++/* Select a level; returns the level actually stored (clamped). */
++int      game_speed_set_level(int level);
++/* Advance 60 -> 90 -> 120 -> 60. Returns the new level. */
++int      game_speed_cycle(void);
++
++/* Replace the suspension mask. Returns 1 if the effective ratio changed. */
++int      game_speed_set_suspended(uint32_t reasons);
++uint32_t game_speed_suspended(void);
++
++/* Effective guest-to-wall ratio num/den (1/1, 3/2 or 2/1). */
++void     game_speed_ratio(uint32_t *num, uint32_t *den);
++/* 1 while the effective ratio is above 1x. */
++int      game_speed_active(void);
++
++/* Guest cycles per 44.1 kHz SPU output frame for the audio clock domain,
++ * expressed as num/den: 768 * ratio. */
++void     game_speed_spu_cycles_per_frame(uint32_t *num, uint32_t *den);
++
++/* ---- Sequencer clock detection ---- */
++
++/* Install the SPU key-on observer (idempotent). */
++void     game_speed_install(void);
++/* Interrupt context: the IRQ sources (I_STAT & I_MASK, bits 0..10) pending
++ * when the current exception was delivered, or 0 outside an exception. */
++void     game_speed_note_key_on(uint32_t voice_mask, int in_exception,
++                                uint32_t irq_sources);
++/* Root counter (0..2) chosen as the music clock, or -1 when no counter is
++ * proven to drive the sequencer. */
++int      game_speed_music_timer(void);
++/* Re-evaluate detection and push the current dilation to the timers. Call
++ * once per guest frame. Returns 1 if the dilated counter changed. */
++int      game_speed_update(void);
++
++typedef struct GameSpeedStats {
++    uint64_t key_on_writes;     /* KON writes with any voice bit set     */
++    uint64_t key_on_main;       /* outside any exception                 */
++    uint64_t key_on_irq[11];    /* attributed to a single pending source */
++    uint64_t key_on_irq_multi;  /* exception with several sources        */
++} GameSpeedStats;
++void     game_speed_get_stats(GameSpeedStats *out);
++/* Short player-facing note about how music is being kept at 1x. */
++const char *game_speed_music_note(void);
++
++/* Test hook: reset all state to defaults. */
++void     game_speed_reset(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* PSX_GAME_SPEED_H */
 diff --git a/runtime/src/beetle_observe.cpp b/runtime/src/beetle_observe.cpp
 new file mode 100644
 --- /dev/null
@@ -1748,6 +2418,216 @@ new file mode 100644
 +    }
 +    int n = std::snprintf(out + pos, (size_t)(cap - pos), "]}");
 +    return n < 0 || n >= cap - pos ? -1 : pos + n;
++}
+diff --git a/runtime/src/game_speed.c b/runtime/src/game_speed.c
+new file mode 100644
+--- /dev/null
++++ b/runtime/src/game_speed.c
+@@ -0,0 +1,205 @@
++/*
++ * game_speed.c — player-selectable 60 / 90 / 120 FPS game speed with music
++ * held at its authored tempo. See game_speed.h for the model.
++ *
++ * Detection is evidence-based and reversible: a root counter is slowed only
++ * while the key-on record shows that counter's interrupt is what plays the
++ * music. With no such evidence nothing guest-visible changes beyond the
++ * whole-machine speed the player asked for.
++ */
++#include "game_speed.h"
++
++#include <string.h>
++
++/* timers.c: per-counter clock dilation (num/den guest cycles per counter
++ * cycle). 1/1 restores authentic counting. */
++extern void timers_set_dilation(int timer, uint32_t num, uint32_t den);
++/* spu.c: key-on observer hook (NULL by default). */
++extern void (*g_spu_key_on_observer)(uint32_t voice_mask);
++/* interrupts.c: exception state and the sources pending at its delivery. */
++extern int psx_get_in_exception(void);
++extern uint32_t g_irq_context_sources;
++
++#define IRQ_TIMER0_BIT 4
++
++static const uint32_t k_level_fps[GAME_SPEED_LEVEL_COUNT] = { 60u, 90u, 120u };
++/* Guest-to-wall ratio per level, as num/den. */
++static const uint32_t k_level_num[GAME_SPEED_LEVEL_COUNT] = { 1u, 3u, 2u };
++static const uint32_t k_level_den[GAME_SPEED_LEVEL_COUNT] = { 1u, 2u, 1u };
++
++/* Halve every count once this many key-ons accumulate, so the decision tracks
++ * the game's current driver arrangement rather than its whole history. */
++#define KEY_ON_WINDOW 2048u
++/* Minimum attributed key-ons before a counter may be chosen. */
++#define KEY_ON_MIN_EVIDENCE 24u
++
++static int s_level = GAME_SPEED_LEVEL_60;
++static uint32_t s_suspended = 0;
++static GameSpeedStats s_stats;
++static uint32_t s_window = 0;
++static int s_music_timer = -1;
++static int s_applied_timer = -1;
++static uint32_t s_applied_num = 1u, s_applied_den = 1u;
++static int s_installed = 0;
++
++int game_speed_level(void) { return s_level; }
++
++uint32_t game_speed_level_fps(int level) {
++    if (level < 0 || level >= GAME_SPEED_LEVEL_COUNT) return k_level_fps[0];
++    return k_level_fps[level];
++}
++
++int game_speed_set_level(int level) {
++    if (level < 0) level = 0;
++    if (level >= GAME_SPEED_LEVEL_COUNT) level = GAME_SPEED_LEVEL_COUNT - 1;
++    s_level = level;
++    return s_level;
++}
++
++int game_speed_cycle(void) {
++    return game_speed_set_level((s_level + 1) % GAME_SPEED_LEVEL_COUNT);
++}
++
++void game_speed_ratio(uint32_t *num, uint32_t *den) {
++    uint32_t n = 1u, d = 1u;
++    if (!s_suspended) {
++        n = k_level_num[s_level];
++        d = k_level_den[s_level];
++    }
++    if (num) *num = n;
++    if (den) *den = d;
++}
++
++int game_speed_set_suspended(uint32_t reasons) {
++    uint32_t n0, d0, n1, d1;
++    game_speed_ratio(&n0, &d0);
++    s_suspended = reasons;
++    game_speed_ratio(&n1, &d1);
++    return (n0 != n1 || d0 != d1) ? 1 : 0;
++}
++
++uint32_t game_speed_suspended(void) { return s_suspended; }
++
++int game_speed_active(void) {
++    uint32_t n, d;
++    game_speed_ratio(&n, &d);
++    return n > d;
++}
++
++void game_speed_spu_cycles_per_frame(uint32_t *num, uint32_t *den) {
++    uint32_t n, d;
++    game_speed_ratio(&n, &d);
++    if (num) *num = 768u * n;
++    if (den) *den = d;
++}
++
++static void stats_halve(void) {
++    s_stats.key_on_writes >>= 1;
++    s_stats.key_on_main >>= 1;
++    s_stats.key_on_irq_multi >>= 1;
++    for (int i = 0; i < 11; i++) s_stats.key_on_irq[i] >>= 1;
++    s_window = 0;
++}
++
++void game_speed_note_key_on(uint32_t voice_mask, int in_exception,
++                            uint32_t irq_sources) {
++    if (!voice_mask) return;
++    s_stats.key_on_writes++;
++    irq_sources &= 0x7FFu;
++    if (!in_exception) {
++        s_stats.key_on_main++;
++    } else if (irq_sources && (irq_sources & (irq_sources - 1u)) == 0u) {
++        int bit = 0;
++        while (!(irq_sources & (1u << bit))) bit++;
++        s_stats.key_on_irq[bit]++;
++    } else {
++        s_stats.key_on_irq_multi++;
++    }
++    if (++s_window >= KEY_ON_WINDOW) stats_halve();
++}
++
++static void spu_key_on_observer(uint32_t voice_mask) {
++    game_speed_note_key_on(voice_mask, psx_get_in_exception(),
++                           g_irq_context_sources);
++}
++
++void game_speed_install(void) {
++    if (s_installed) return;
++    g_spu_key_on_observer = spu_key_on_observer;
++    s_installed = 1;
++}
++
++/* A counter qualifies when it is the source of at least 90% of the key-ons
++ * attributed to a single interrupt and of at least half of all key-ons (the
++ * rest being, typically, sound effects started directly from the game loop).
++ * Once chosen it is kept until its share falls clearly below that bar, so a
++ * burst of menu sounds cannot make the music clock flap. */
++static int choose_music_timer(void) {
++    uint64_t attributed = 0;
++    for (int i = 0; i < 11; i++) attributed += s_stats.key_on_irq[i];
++    int best = -1;
++    uint64_t best_count = 0;
++    for (int t = 0; t < 3; t++) {
++        const uint64_t c = s_stats.key_on_irq[IRQ_TIMER0_BIT + t];
++        if (c > best_count) { best = t; best_count = c; }
++    }
++    if (best < 0) return -1;
++    const uint64_t all = s_stats.key_on_writes;
++    if (best == s_music_timer) {
++        if (best_count * 10u >= attributed * 7u && best_count * 4u >= all)
++            return best;
++        return -1;
++    }
++    if (best_count >= KEY_ON_MIN_EVIDENCE &&
++        best_count * 10u >= attributed * 9u && best_count * 2u >= all)
++        return best;
++    return -1;
++}
++
++int game_speed_update(void) {
++    s_music_timer = choose_music_timer();
++    uint32_t n, d;
++    game_speed_ratio(&n, &d);
++    const int timer = (n > d) ? s_music_timer : -1;
++    if (timer == s_applied_timer &&
++        (timer < 0 || (n == s_applied_num && d == s_applied_den)))
++        return 0;
++    if (s_applied_timer >= 0 && s_applied_timer != timer)
++        timers_set_dilation(s_applied_timer, 1u, 1u);
++    if (timer >= 0)
++        timers_set_dilation(timer, n, d);
++    const int changed = (timer != s_applied_timer);
++    s_applied_timer = timer;
++    s_applied_num = n;
++    s_applied_den = d;
++    return changed;
++}
++
++int game_speed_music_timer(void) { return s_music_timer; }
++
++void game_speed_get_stats(GameSpeedStats *out) {
++    if (out) *out = s_stats;
++}
++
++const char *game_speed_music_note(void) {
++    if (!game_speed_active()) return "";
++    switch (s_applied_timer) {
++        case 0: return "music on real-time clock (root counter 0)";
++        case 1: return "music on real-time clock (root counter 1)";
++        case 2: return "music on real-time clock (root counter 2)";
++        default: break;
++    }
++    return "music pitch kept; tempo follows game";
++}
++
++void game_speed_reset(void) {
++    if (s_applied_timer >= 0)
++        timers_set_dilation(s_applied_timer, 1u, 1u);
++    s_level = GAME_SPEED_LEVEL_60;
++    s_suspended = 0;
++    memset(&s_stats, 0, sizeof s_stats);
++    s_window = 0;
++    s_music_timer = -1;
++    s_applied_timer = -1;
++    s_applied_num = s_applied_den = 1u;
 +}
 diff --git a/runtime/src/gpu_sw_attributes.h b/runtime/src/gpu_sw_attributes.h
 new file mode 100644
@@ -4972,6 +5852,197 @@ new file mode 100644
 +int g_ws_bd_stretch_on;
 +int g_ws_bd_stretch_pct;
 +int psx_ws_prim_in_backdrop(void) { abort(); }
+diff --git a/runtime/tests/test_game_speed.c b/runtime/tests/test_game_speed.c
+new file mode 100644
+--- /dev/null
++++ b/runtime/tests/test_game_speed.c
+@@ -0,0 +1,186 @@
++/*
++ * test_game_speed.c — 60/90/120 FPS game speed with a real-time music clock.
++ *
++ * Pins three properties:
++ *  1. A dilated root counter fires its IRQ at the real-time rate while the
++ *     guest runs 1.5x / 2x faster, and the IRQ slicer's distance lands exactly
++ *     on the IRQ (never a zero-length re-slice).
++ *  2. Undilated counters behave exactly as before.
++ *  3. Detection selects a root counter only on clear key-on evidence, never a
++ *     VBlank-ticked driver, and the counter is restored to 1/1 at 60 FPS.
++ *
++ * Build: links src/timers.c and src/game_speed.c with the stubs below.
++ */
++#include <stdint.h>
++#include <stdio.h>
++
++#include "game_speed.h"
++#include "timers.h"
++
++/* ---- stubs for timers.c / game_speed.c dependencies ---- */
++uint32_t i_stat = 0;
++static uint64_t s_irq_raised[11];
++void psx_irq_raise(uint32_t bit, uint32_t detail) {
++    (void)detail;
++    if (bit < 11) s_irq_raised[bit]++;
++}
++void event_ring_record_aux(uint16_t kind, uint8_t detail, uint32_t aux) {
++    (void)kind; (void)detail; (void)aux;
++}
++void (*g_spu_key_on_observer)(uint32_t voice_mask) = 0;
++static int s_in_exception = 0;
++int psx_get_in_exception(void) { return s_in_exception; }
++uint32_t g_irq_context_sources = 0;
++
++static int failures = 0;
++#define CHECK(cond, msg) do { \
++    if (!(cond)) { printf("FAIL: %s\n", msg); failures++; } \
++    else         { printf("ok:   %s\n", msg); } \
++} while (0)
++
++#define T2 (TIMER_BASE + 0x20)
++/* Timer 2, sysclk/8, IRQ on target, repeat, reset at target. */
++#define MODE_T2_TICK ((1u << 3) | (1u << 4) | (1u << 6) | (2u << 8))
++
++static void arm_timer2(uint16_t target) {
++    timers_write(T2 + 0x8, target);
++    timers_write(T2 + 0x4, MODE_T2_TICK);
++}
++
++/* Advance through the IRQ slicer the way the runtime does, in bounded
++ * slices, and count timer-2 IRQs over `guest_cycles`. */
++static uint64_t run_timer2(uint64_t guest_cycles, int *zero_slices) {
++    const uint64_t before = s_irq_raised[6];
++    uint64_t done = 0;
++    while (done < guest_cycles) {
++        uint32_t step = timers_cycles_to_irq(1u << 6);
++        if (step == 0) { (*zero_slices)++; step = 1; }
++        if (step > 4096u) step = 4096u;
++        if (step > guest_cycles - done) step = (uint32_t)(guest_cycles - done);
++        timers_advance(step);
++        done += step;
++    }
++    return s_irq_raised[6] - before;
++}
++
++static void test_dilation(void) {
++    int zero = 0;
++    timers_init();
++    arm_timer2(1000);                 /* IRQ every 8000 guest cycles at 1x */
++    uint64_t n1 = run_timer2(8000ull * 600ull, &zero);
++    CHECK(n1 == 600, "1/1: 600 IRQs in 600 periods");
++
++    timers_init();
++    arm_timer2(1000);
++    timers_set_dilation(2, 2, 1);     /* 120 FPS: guest 2x faster */
++    uint64_t n2 = run_timer2(8000ull * 600ull * 2ull, &zero);
++    CHECK(n2 == 600, "2/1: same IRQ count over 2x the guest cycles");
++
++    timers_init();
++    arm_timer2(1000);
++    timers_set_dilation(2, 3, 2);     /* 90 FPS: guest 1.5x faster */
++    uint64_t n3 = run_timer2(8000ull * 600ull * 3ull / 2ull, &zero);
++    CHECK(n3 == 600, "3/2: same IRQ count over 1.5x the guest cycles");
++    CHECK(zero == 0, "slicer never returns a zero-length slice");
++
++    /* Mid-period switch keeps progress (no lost or duplicated IRQ). */
++    timers_init();
++    arm_timer2(1000);
++    timers_advance(4000);             /* half a period at 1x */
++    timers_set_dilation(2, 2, 1);
++    uint64_t before = s_irq_raised[6];
++    timers_advance(7999);             /* half a period at 2x, minus one */
++    CHECK(s_irq_raised[6] == before, "switch mid-period: no early IRQ");
++    timers_advance(1);
++    CHECK(s_irq_raised[6] == before + 1, "switch mid-period: IRQ on time");
++
++    /* Undilated sysclk timer 0 is untouched by timer 2's dilation. */
++    timers_init();
++    timers_write(TIMER_BASE + 0x8, 500);
++    timers_write(TIMER_BASE + 0x4, (1u << 3) | (1u << 4) | (1u << 6));
++    timers_set_dilation(2, 2, 1);
++    uint64_t t0 = s_irq_raised[4];
++    timers_advance(500u * 10u);
++    CHECK(s_irq_raised[4] - t0 == 10, "undilated timer 0 counts authentically");
++}
++
++static void key_ons(int n, int in_exc, uint32_t sources) {
++    s_in_exception = in_exc;
++    g_irq_context_sources = sources;
++    for (int i = 0; i < n; i++)
++        g_spu_key_on_observer(1u << (i % 24));
++    s_in_exception = 0;
++    g_irq_context_sources = 0;
++}
++
++static void test_detection(void) {
++    uint32_t num, den;
++    timers_init();
++    game_speed_reset();
++    game_speed_install();
++    CHECK(g_spu_key_on_observer != 0, "install hooks the SPU key-on observer");
++
++    game_speed_ratio(&num, &den);
++    CHECK(num == 1 && den == 1, "default is 60 FPS (1/1)");
++    CHECK(game_speed_cycle() == GAME_SPEED_LEVEL_90, "cycle -> 90");
++    game_speed_ratio(&num, &den);
++    CHECK(num == 3 && den == 2, "90 FPS is 3/2");
++    game_speed_spu_cycles_per_frame(&num, &den);
++    CHECK(num == 2304 && den == 2, "90 FPS SPU frame = 1152 guest cycles");
++
++    /* VBlank-ticked driver: never dilate anything. */
++    key_ons(200, 1, 1u << 0);
++    game_speed_update();
++    CHECK(game_speed_music_timer() == -1, "VBlank-driven music: no counter");
++    timers_get_dilation(0, &num, &den);
++    CHECK(num == 1 && den == 1, "VBlank-driven music: timers untouched");
++
++    /* Root counter 2 becomes the dominant key-on source. */
++    game_speed_reset();
++    game_speed_set_level(GAME_SPEED_LEVEL_120);
++    key_ons(10, 1, 1u << 6);
++    game_speed_update();
++    CHECK(game_speed_music_timer() == -1, "too little evidence: no counter");
++    key_ons(300, 1, 1u << 6);
++    key_ons(40, 0, 0);                /* SFX from the game loop */
++    game_speed_update();
++    CHECK(game_speed_music_timer() == 2, "RCnt2-driven music detected");
++    timers_get_dilation(2, &num, &den);
++    CHECK(num == 2 && den == 1, "RCnt2 dilated 2/1 at 120 FPS");
++
++    /* Suspension (e.g. XA movie) restores the counter. */
++    CHECK(game_speed_set_suspended(GAME_SPEED_SUSPEND_XA) == 1,
++          "suspension changes the ratio");
++    game_speed_update();
++    timers_get_dilation(2, &num, &den);
++    CHECK(num == 1 && den == 1, "suspended: counter authentic");
++    game_speed_set_suspended(0);
++    game_speed_update();
++    timers_get_dilation(2, &num, &den);
++    CHECK(num == 2 && den == 1, "resumed: counter dilated again");
++
++    /* Back to 60 FPS restores the counter. */
++    game_speed_set_level(GAME_SPEED_LEVEL_60);
++    game_speed_update();
++    timers_get_dilation(2, &num, &den);
++    CHECK(num == 1 && den == 1, "60 FPS: counter authentic");
++
++    /* Mixed sources below 90% never choose a counter. */
++    game_speed_reset();
++    game_speed_set_level(GAME_SPEED_LEVEL_90);
++    key_ons(100, 1, 1u << 6);
++    key_ons(100, 1, 1u << 0);
++    game_speed_update();
++    CHECK(game_speed_music_timer() == -1, "ambiguous evidence: no counter");
++}
++
++int main(void) {
++    test_dilation();
++    test_detection();
++    if (failures) {
++        printf("%d failure(s)\n", failures);
++        return 1;
++    }
++    printf("all game speed checks passed\n");
++    return 0;
++}
 diff --git a/runtime/tests/test_gpu_wide_gradient.c b/runtime/tests/test_gpu_wide_gradient.c
 new file mode 100644
 --- /dev/null
