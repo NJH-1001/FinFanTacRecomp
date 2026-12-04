@@ -15,6 +15,8 @@ analysis databases are included. OpenBIOS is included and used by default.
 - Windows 10 or 11, x86-64, Intel or AMD processor
 - Linux x86-64
 - macOS 11 or newer, Apple Silicon or Intel
+- Android 8.0 or newer, 64-bit ARM: **build-it-yourself only, experimental and
+  not yet tested on a device** (see [Android](#android))
 - Final Fantasy Tactics (USA), `SCUS-94221`
 - Matching Redump-style CUE/BIN disc dump (data track MD5: `b156ba386436d20fd5ed8d37bab6b624`)
 - OpenBIOS with recompiled LLE execution
@@ -42,6 +44,25 @@ GitHub-hosted Ubuntu and macOS runners. Gameplay validation remains strongest on
 Windows; platform-specific controller, audio, rendering and full-game behavior
 still need broader physical testing.
 
+## Android
+
+The Android port is built on your computer from your own disc and installed
+on your own device; no APK is published, because the APK contains code
+generated from your disc. You need the desktop developer prerequisites below
+plus the Android SDK/NDK, JDK 17+ and Gradle:
+
+```sh
+python tools/android.py prepare
+python tools/android.py generate --disc "/path/to/Final Fantasy Tactics (USA).cue"
+python tools/android.py build
+python tools/android.py install
+```
+
+The app imports and MD5-checks your CUE/BIN, offers the 16:9 3D View mod and
+an on-screen pad, and uses SDL3 controllers. It uses the software renderer.
+The port compiles and packages for `arm64-v8a` and `x86_64` but has not yet
+been run on a device. See [android/README.md](android/README.md).
+
 ## Optional enhancements
 
 ### 16:9 3D View
@@ -55,6 +76,23 @@ The option is disabled by default and marked experimental. The opening church,
 first battle, four camera rotations, scene fades, battle-condition splash and
 command-menu backdrop have been checked. Later maps still need broader testing.
 
+### CRT Filter
+
+Enable **CRT Filter** in the launcher's **Mods** page and choose its **Look**:
+
+- **Monitor**: a studio monitor fed RGB. It has sharp scanlines, a fine
+  aperture-grille phosphor mask, a faint glow and a flat face.
+- **TV**: a television fed S-Video. It has softer colour, a slot mask, more
+  glow and curved glass with rounded, darkened corners.
+
+The filter changes only how the picture is presented. It draws each of the
+game's display lines as a beam and works out how much light reaches every
+window pixel. Because of that, the lines stay even at any window size. They
+fade out when the window is too small to resolve them. The filter is part of the
+OpenGL presenter, so enabling it selects the OpenGL renderer. It does not apply
+on Android, which uses the software renderer. The looks follow the CRT model
+of the Weltall project. The filter is disabled by default.
+
 ### Rendering and supersampling
 
 Software rendering is the default. **OpenGL with 2x supersampling** has also
@@ -62,6 +100,54 @@ been verified in the opening scenes and first battle. This release includes
 corrections for the comb-like texture edges, background-gradient seams,
 transition corners and terrain disappearing beneath the widened menu backdrop.
 Vulkan has not received the same live scene verification.
+
+## Supported third-party mods
+
+Some fan mods are distributed as patches against the stock USA disc. Supported
+ones are installed with `tools/known_mods.py`, which needs only the mod's own
+release and the disc you already use. It never builds a patched disc and never
+regenerates or rebuilds the game. It checks your stock dump and the exact mod
+patch. Then it converts the patch into a local package in
+`<exe-dir>/mods/installed/`, which you switch on and off on the launcher's
+**Mods** page like any other mod:
+
+- Changed disc sectors become guarded disc overlays, checked against your
+  stock dump before every launch.
+- Changes to the boot executable become guarded executable patches. The stock
+  executable stays on disc, so the recompiled code still matches what the
+  BIOS loads; only the changed ranges run through the runtime's
+  interpreter/native-overlay path.
+
+The generated package contains data derived from your disc and from the mod.
+Keep it private and do not redistribute it.
+
+| Mod | Key | Patch | Status |
+|---|---|---|---|
+| The Lion War of the Lions 1.02 (Team TLW) | `tlw-1.02` | `The LionWar of the Lions v1.02.ppf` (SHA-256 `24c95dbe…a6ceef`), or its `.7z` release | Boots through the TLW splash, title, New Game and the opening narration to name entry; battle-engine tutorial checked with **Disable Idle Animation** |
+
+```powershell
+python tools/known_mods.py install tlw-1.02 --patch "C:/path/to/The Lion War of the Lions v1.02.7z" --enable
+```
+
+Reading the `.7z` directly requires 7-Zip; otherwise extract the `.ppf` and
+pass that. `--enable` switches the mod on. The installer also checks every
+bundled and installed mod's guarded bytes against what the patch changes. It
+marks a mod as conflicting only on a real collision, and `--enable` then turns
+that mod off. The checks also record the CUE and BIN digests the runtime may
+see. If you move or replace your disc files, run the install again.
+`python tools/known_mods.py uninstall tlw-1.02` removes the package.
+
+TLW works with **Disable Idle Animation**. TLW leaves its hooked BATTLE.BIN
+routines, every call into them and all SEQ animation files untouched. In TLW's
+battle-flow tutorial, waiting humanoid units hold their standing pose with both
+enabled and walk in place without it. The mod's turn-start refresh, which only
+runs during real battle turns, has not yet been exercised under TLW.
+
+**Saves:** TLW saves are not compatible with the unmodified game, and the
+runtime does not yet keep separate memory cards per mod. Back up your memory
+cards (the `saves` folder) before playing TLW, and do not load TLW saves
+without the mod or vanilla saves with it. The optional TLW movie patch, which
+is distributed separately, is not supported yet.
 
 ## Controller compatibility
 
