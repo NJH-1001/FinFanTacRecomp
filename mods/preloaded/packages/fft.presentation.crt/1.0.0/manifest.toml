@@ -1,0 +1,40 @@
+format_version = 6
+id = "fft.presentation.crt"
+version = "1.0.0"
+name = "Final Fantasy Tactics CRT Filter"
+author = "FinFanTacRecomp"
+description = "Optional CRT presentation of the game's picture."
+license = "MIT"
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SCUS-94221"
+
+[[feature]]
+id = "crt"
+name = "CRT Filter"
+description = "Draws the picture as a CRT shows it: a beam for every line, phosphors and a soft glow. Presentation only, and uses the OpenGL renderer."
+group = "Visual"
+default_enabled = false
+
+[[option]]
+feature = "crt"
+id = "look"
+label = "Look"
+description = "Monitor: a studio monitor fed RGB, sharp, with fine phosphor stripes and a flat face. TV: a television fed S-Video, with softer colour, a slot mask and curved glass."
+group = "Visual"
+type = "choice"
+default = "monitor"
+
+[[option.choice]]
+value = "monitor"
+label = "Monitor"
+
+[[option.choice]]
+value = "tv"
+label = "TV"
+
+[[plugin]]
+feature = "crt"
+id = "fft.crt"

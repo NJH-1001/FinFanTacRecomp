@@ -76,6 +76,23 @@ The option is disabled by default and marked experimental. The opening church,
 first battle, four camera rotations, scene fades, battle-condition splash and
 command-menu backdrop have been checked. Later maps still need broader testing.
 
+### CRT Filter
+
+Enable **CRT Filter** in the launcher's **Mods** page and choose its **Look**:
+
+- **Monitor**: a studio monitor fed RGB. It has sharp scanlines, a fine
+  aperture-grille phosphor mask, a faint glow and a flat face.
+- **TV**: a television fed S-Video. It has softer colour, a slot mask, more
+  glow and curved glass with rounded, darkened corners.
+
+The filter changes only how the picture is presented. It draws each of the
+game's display lines as a beam and works out how much light reaches every
+window pixel. Because of that, the lines stay even at any window size. They
+fade out when the window is too small to resolve them. The filter is part of the
+OpenGL presenter, so enabling it selects the OpenGL renderer. It does not apply
+on Android, which uses the software renderer. The looks follow the CRT model
+of the Weltall project. The filter is disabled by default.
+
 ### Rendering and supersampling
 
 Software rendering is the default. **OpenGL with 2x supersampling** has also

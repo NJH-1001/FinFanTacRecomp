@@ -13,6 +13,13 @@ thread, logcat output, app data folder as the runtime anchor) and the software
 renderer on Android. Desktop builds are unchanged. `manifest.json` lists it
 under `followup_patches` with its digest and affected files.
 
+`psxrecomp-crt.patch` applies last. It adds a CRT presentation pass to the
+OpenGL presenter. The pass runs in the present and frame-interpolation shaders
+and covers game content only, never the OSD or bezel. The patch also adds the
+`psx_mod_set_crt_look` mod API, which the game-owned `fft.presentation.crt`
+package (`src/fft_crt.c`) uses to select the Monitor or TV look. Nothing
+changes unless that mod is enabled.
+
 Run `python tools/bootstrap.py` after cloning. It verifies dependency pins,
 applies the patches once, in order, and refuses conflicting edits. It does not reset or
 overwrite an existing checkout. `--check` performs read-only verification.
