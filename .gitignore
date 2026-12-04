@@ -106,3 +106,6 @@ starvation_dump.jsonl
 *.obj
 *.a
 *.lib
+
+# Android (see android/.gitignore for the Gradle project's own outputs)
+/android/third_party/

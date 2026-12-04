@@ -5,8 +5,16 @@ It includes the rendering, controller database loading, Windows verification,
 packaging and independent Beetle diagnostic changes used for this project.
 `manifest.json` records the patch digest and complete affected-file list.
 
+`psxrecomp-android.patch` applies on top of it and adds the Android port's
+framework support: the runtime builds as `libmain.so` for SDL's
+`SDLActivity`, a stack-switching fiber backend for arm64 and x86-64 (bionic
+lacks `makecontext`/`swapcontext`), an Android entry shim (large-stack runtime
+thread, logcat output, app data folder as the runtime anchor) and the software
+renderer on Android. Desktop builds are unchanged. `manifest.json` lists it
+under `followup_patches` with its digest and affected files.
+
 Run `python tools/bootstrap.py` after cloning. It verifies dependency pins,
-applies the patch once, and refuses conflicting edits. It does not reset or
+applies the patches once, in order, and refuses conflicting edits. It does not reset or
 overwrite an existing checkout. `--check` performs read-only verification.
 The Windows development helper also runs this preparation step.
 

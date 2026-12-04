@@ -1,0 +1,69 @@
+name: Android compile check
+
+# Builds the Android app and native runtime without generated game code
+# (FFT_ANDROID_COMPILE_CHECK). The result cannot play and is not uploaded:
+# a playable APK is only ever built locally from the player's own disc.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "android/**"
+      - "patches/**"
+      - "CMakeLists.txt"
+      - "framework_pins.txt"
+      - "tools/android.py"
+      - "tools/bootstrap.py"
+      - "tools/public_audit.py"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+
+      - name: Install the pinned NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Prepare framework patches and SDL3 sources
+        run: python3 tools/android.py prepare
+
+      - name: Fiber switch test (x86-64 native, arm64 under qemu)
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-user gcc-aarch64-linux-gnu
+          src="android/tests/fiber_switch_test.c psxrecomp/runtime/src/psx_fiber.c"
+          cc -O2 -D__ANDROID__ -Ipsxrecomp/runtime/include $src -o fiber-x64
+          ./fiber-x64
+          aarch64-linux-gnu-gcc -O2 -static -D__ANDROID__ -Ipsxrecomp/runtime/include $src -o fiber-a64
+          qemu-aarch64 ./fiber-a64
+
+      - name: Build compile-check APK (arm64-v8a, x86_64)
+        run: python3 tools/android.py build --compile-check --abi arm64-v8a --abi x86_64
+
+      - name: Inspect APK
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          unzip -l "$apk" | tee apk-listing.txt
+          grep -F "lib/arm64-v8a/libmain.so" apk-listing.txt
+          grep -F "lib/x86_64/libmain.so" apk-listing.txt
+          grep -F "assets/runtime/game.toml" apk-listing.txt
+          grep -F "assets/runtime/bios/openbios.bin" apk-listing.txt
+          grep -F "assets/runtime/mods/bundled/fft.presentation.widescreen/1.0.0/manifest.toml" apk-listing.txt

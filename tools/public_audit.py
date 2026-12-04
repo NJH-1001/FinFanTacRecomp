@@ -14,10 +14,11 @@ TOP_FILES = {
     'game_options.toml', 'gamecontrollerdb.txt', 'keybinds.ini', 'codegen_setup.c',
     'codegen_setup.h', 'psx_symbols.h', 'symbols.toml',
 }
-TOP_DIRS = {'LICENSES', 'mods', 'seeds', 'src', 'scripts', 'tools', 'patches', '.github'}
+TOP_DIRS = {'LICENSES', 'mods', 'seeds', 'src', 'scripts', 'tools', 'patches', '.github', 'android'}
 FORBIDDEN = {'.bin', '.cue', '.iso', '.chd', '.mcd', '.mcr', '.sav', '.state',
              '.exe', '.dll', '.wav', '.png', '.jpg', '.jpeg', '.bmp', '.mp4',
-             '.webm', '.zip', '.pem', '.key', '.pfx', '.p12', '.dmp', '.pyc'}
+             '.webm', '.zip', '.pem', '.key', '.pfx', '.p12', '.dmp', '.pyc',
+             '.apk', '.aab', '.so', '.jar', '.keystore', '.jks'}
 
 
 def git(*args):
@@ -65,6 +66,12 @@ def main():
     manifest = json.loads(files['patches/manifest.json'])
     if hashlib.sha256(files['patches/psxrecomp-fft.patch']).hexdigest() != manifest['patch_sha256']:
         errors.append('Framework patch checksum mismatch')
+    for followup in manifest.get('followup_patches', []):
+        name = 'patches/' + followup['file']
+        if name not in files or hashlib.sha256(files[name]).hexdigest() != followup['sha256']:
+            errors.append(f'Framework patch checksum mismatch: {name}')
+    if any(PurePosixPath(name).parts[:2] == ('android', 'third_party') for name in files):
+        errors.append('Downloaded SDL sources under android/third_party must stay untracked')
     if errors:
         raise SystemExit('\n'.join(errors))
     print(f'PASS: {len(files)} staged text files and {len(links)} pinned submodules; '

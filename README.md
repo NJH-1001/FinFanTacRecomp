@@ -15,6 +15,8 @@ analysis databases are included. OpenBIOS is included and used by default.
 - Windows 10 or 11, x86-64, Intel or AMD processor
 - Linux x86-64
 - macOS 11 or newer, Apple Silicon or Intel
+- Android 8.0 or newer, 64-bit ARM: **build-it-yourself only, experimental and
+  not yet tested on a device** (see [Android](#android))
 - Final Fantasy Tactics (USA), `SCUS-94221`
 - Matching Redump-style CUE/BIN disc dump (data track MD5: `b156ba386436d20fd5ed8d37bab6b624`)
 - OpenBIOS with recompiled LLE execution
@@ -41,6 +43,25 @@ Linux and macOS are initial native setup-host releases built and smoke-tested on
 GitHub-hosted Ubuntu and macOS runners. Gameplay validation remains strongest on
 Windows; platform-specific controller, audio, rendering and full-game behavior
 still need broader physical testing.
+
+## Android
+
+The Android port is built on your computer from your own disc and installed
+on your own device; no APK is published, because the APK contains code
+generated from your disc. You need the desktop developer prerequisites below
+plus the Android SDK/NDK, JDK 17+ and Gradle:
+
+```sh
+python tools/android.py prepare
+python tools/android.py generate --disc "/path/to/Final Fantasy Tactics (USA).cue"
+python tools/android.py build
+python tools/android.py install
+```
+
+The app imports and MD5-checks your CUE/BIN, offers the 16:9 3D View mod and
+an on-screen pad, and uses SDL3 controllers. It uses the software renderer.
+The port compiles and packages for `arm64-v8a` and `x86_64` but has not yet
+been run on a device. See [android/README.md](android/README.md).
 
 ## Optional enhancements
 
