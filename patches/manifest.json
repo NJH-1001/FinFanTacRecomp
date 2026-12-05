@@ -1,6 +1,6 @@
 {
   "framework_base": "a7459cddbe2a869477b0cd5530da8963cf9b5d7d",
-  "patch_sha256": "77fe8824df0ec3401b45ac367cadcd1c7d5839fa4c0b9a1825138956cc29542d",
+  "patch_sha256": "7804c0326d6454a3c4445bf542fbf48f72e584c772bd579fdc511a7ae7c7a0a1",
   "paths": [
     "docs/beetle-linux.md",
     "docs/beetle-oracle.md",
@@ -8,13 +8,19 @@
     "recompiler/CMakeLists.txt",
     "recompiler/tests/test_aot_overlay_discovery.py",
     "runtime/CMakeLists.txt",
+    "runtime/include/game_speed.h",
     "runtime/include/gpu_render.h",
     "runtime/include/gpu_sw_renderer.h",
+    "runtime/include/host_keymap.h",
     "runtime/include/mod_plugins.h",
+    "runtime/include/timers.h",
+    "runtime/runtime.cmake",
     "runtime/src/beetle_debug_server.c",
     "runtime/src/beetle_libretro.cpp",
     "runtime/src/beetle_main.cpp",
     "runtime/src/beetle_observe.cpp",
+    "runtime/src/debug_server.c",
+    "runtime/src/game_speed.c",
     "runtime/src/gpu.c",
     "runtime/src/gpu_gl_renderer.c",
     "runtime/src/gpu_render.c",
@@ -23,10 +29,15 @@
     "runtime/src/gpu_uv.h",
     "runtime/src/gpu_vk_renderer.c",
     "runtime/src/gpu_wide_gradient.h",
+    "runtime/src/host_keymap.c",
+    "runtime/src/interrupts.c",
     "runtime/src/main.cpp",
+    "runtime/src/spu.c",
+    "runtime/src/timers.c",
     "runtime/tests/gpu_raster_beetle.json",
     "runtime/tests/gpu_sw_probe_support.c",
     "runtime/tests/test_dirty_text_continuation_guards.py",
+    "runtime/tests/test_game_speed.c",
     "runtime/tests/test_gpu_wide_gradient.c",
     "runtime/tests/test_gpu_wide_gradient_surface.py",
     "runtime/tests/test_launcher_vulkan_option.py",
@@ -36,5 +47,28 @@
     "tools/package_setup_host.sh",
     "tools/verify_beetle_oracle.py",
     "tools/verify_gpu_raster.py"
+  ],
+  "followup_patches": [
+    {
+      "file": "psxrecomp-android.patch",
+      "sha256": "87c8aca710ef36f0635f7ef7e3ad8ebc0cdcced6272d15a0ac5d2ca0cc1e6e41",
+      "paths": [
+        "runtime/include/psx_android.h",
+        "runtime/runtime.cmake",
+        "runtime/src/main.cpp",
+        "runtime/src/psx_android.c",
+        "runtime/src/psx_fiber.c"
+      ]
+    },
+    {
+      "file": "psxrecomp-crt.patch",
+      "sha256": "5cd594f48c8d5249ba5e645644e24d9963f44641748ecbeeff87571785c4e66e",
+      "paths": [
+        "runtime/include/gpu_gl_renderer.h",
+        "runtime/include/mod_plugins.h",
+        "runtime/src/gpu_gl_renderer.c",
+        "runtime/src/main.cpp"
+      ]
+    }
   ]
 }

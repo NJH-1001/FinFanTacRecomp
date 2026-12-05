@@ -1,4 +1,4 @@
-"""Initialize pinned dependencies and apply the reviewed FFT framework patch."""
+"""Initialize pinned dependencies and apply the reviewed framework patches."""
 import argparse
 import hashlib
 import json
@@ -31,18 +31,32 @@ def prepare(check_only=False):
     if (manifest["framework_base"] != pins["psxrecomp"] or
             hashlib.sha256(patch.read_bytes()).hexdigest() != manifest["patch_sha256"]):
         raise RuntimeError("Framework patch identity check failed")
+    # Reviewed patches in application order: the FFT patch, then follow-ups
+    # (the Android port) that apply on top of it.
+    patches = [patch]
+    for followup in manifest.get("followup_patches", []):
+        extra = ROOT / "patches" / followup["file"]
+        if hashlib.sha256(extra.read_bytes()).hexdigest() != followup["sha256"]:
+            raise RuntimeError(f"Framework patch identity check failed: {extra.name}")
+        patches.append(extra)
     fw = ROOT / "psxrecomp"
-    if git(fw, "apply", "--reverse", "--check", str(patch), check=False).returncode == 0:
-        print("Pinned dependencies and FFT framework patch verified.")
+    # The newest patch that reverse-applies marks how far the stack is applied.
+    applied = 0
+    for index in range(len(patches), 0, -1):
+        if git(fw, "apply", "--reverse", "--check", str(patches[index - 1]), check=False).returncode == 0:
+            applied = index
+            break
+    if applied == len(patches):
+        print("Pinned dependencies and framework patches verified.")
         return
-    result = git(fw, "apply", "--check", str(patch), check=False)
-    if result.returncode:
-        raise RuntimeError("Framework patch conflicts with local edits:\n" + result.stderr)
     if check_only:
-        raise RuntimeError("Framework patch is not applied; run python tools/bootstrap.py")
-    git(fw, "apply", "--whitespace=nowarn", str(patch))
-    print("Applied the reviewed FFT framework patch.")
-
+        raise RuntimeError("Framework patches are not applied; run python tools/bootstrap.py")
+    for extra in patches[applied:]:
+        result = git(fw, "apply", "--check", str(extra), check=False)
+        if result.returncode:
+            raise RuntimeError(f"{extra.name} conflicts with local edits:\n" + result.stderr)
+        git(fw, "apply", "--whitespace=nowarn", str(extra))
+        print(f"Applied the reviewed framework patch {extra.name}.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
