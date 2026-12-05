@@ -101,6 +101,33 @@ corrections for the comb-like texture edges, background-gradient seams,
 transition corners and terrain disappearing beneath the widened menu backdrop.
 Vulkan has not received the same live scene verification.
 
+### Game speed: 60, 90 and 120 FPS
+
+Press **F5**, or hold **Select** and press **L1** on a controller, to cycle the
+game speed: **60 FPS** (original), **90 FPS** (1.5x) and **120 FPS** (2x). An
+on-screen message shows the new speed. Rebind the key with `GameSpeed = ...`
+under `[KeyMap]` in `config.ini`.
+
+Music stays at its original pitch and tempo:
+
+- At 90 or 120 FPS the sound chip runs on real time, so notes keep their pitch
+  and the audio output does not overflow.
+- The runtime watches which interrupt starts the music notes. If one root
+  counter is responsible, only that counter is slowed back to real time. The
+  sequencer then keeps its original tempo while the rest of the game runs
+  faster. The on-screen message names the counter.
+- If no root counter is clearly responsible, the message says *tempo follows
+  game*: pitch stays correct, but songs play faster.
+
+Movies, which use XA streaming, always play at 60 FPS. A faster speed resumes
+when the movie ends. Game speed is unavailable in netplay. On a 60 Hz display,
+90 and 120 FPS present about 60 frames per second while the game updates at
+the selected rate. A 120 Hz display shows every frame at 120 FPS.
+
+This feature has not yet been checked in live FFT play. The `game_speed` TCP
+debug command reports which interrupt plays the music notes and which counter
+is held at real time.
+
 ## Supported third-party mods
 
 Some fan mods are distributed as patches against the stock USA disc. Supported
@@ -180,6 +207,9 @@ Nintendo controller, **Circle** on PlayStation, or **B** on Xbox.
 | L1 / R1 | Q / E | L / R | L1 / R1 | LB / RB |
 | L2 / R2 | 1 / 3 | ZL / ZR | L2 / R2 | LT / RT |
 | Start / Select | Enter / Backspace | Plus / Minus | Options / Share or Create | Menu / View |
+
+Hotkeys: **F5** or **Select + L1** cycles the game speed (60/90/120 FPS);
+hold **Tab** to fast-forward.
 
 These are positional mappings. If the controller is not responding, check that
 Player 1 is using the connected gamepad and that only one game instance is running.

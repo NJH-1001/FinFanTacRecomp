@@ -2,7 +2,8 @@
 
 `psxrecomp-fft.patch` applies to the PSXRecomp commit in `framework_pins.txt`.
 It includes the rendering, controller database loading, Windows verification,
-packaging and independent Beetle diagnostic changes used for this project.
+packaging, 60/90/120 FPS game speed (with the music clock held at real time)
+and independent Beetle diagnostic changes used for this project.
 `manifest.json` records the patch digest and complete affected-file list.
 
 `psxrecomp-android.patch` applies on top of it and adds the Android port's
