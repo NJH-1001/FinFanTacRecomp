@@ -1,0 +1,516 @@
+diff --git a/runtime/include/gpu_gl_renderer.h b/runtime/include/gpu_gl_renderer.h
+index 26aa5417..d0e11ffc 100644
+--- a/runtime/include/gpu_gl_renderer.h
++++ b/runtime/include/gpu_gl_renderer.h
+@@ -130,6 +130,32 @@ void gl_renderer_set_display_aspect(int num, int den);
+ void gl_renderer_set_scanlines(int on, float strength);
+ int  gl_renderer_get_scanlines(float *strength);
+ 
++/* CRT presentation (host display enhancement): game content is drawn as a CRT
++ * shows it, a beam per PS1 display line, a phosphor mask, glow and optionally
++ * curved glass. Applied once, in the present/interpolation shaders, never to
++ * the OSD or bezel; while set it supersedes the scanline effect above. NULL
++ * turns it off. Values out of range are clamped. Safe before initialization:
++ * this only records the look. */
++typedef struct GlCrtLook {
++    float scanlines;      /* 0..1: continuous picture -> separate beams */
++    int   mask_kind;      /* 0 none, 1 aperture grille, 2 slot mask */
++    float mask_triads;    /* mask triads across the picture's height */
++    float mask_strength;  /* 0..1 */
++    float luma_blur;      /* Gaussian sigma along a line, native pixels */
++    float chroma_blur;    /* the same for colour (>= luma_blur bleeds) */
++    float glow_amount;    /* share of the diffused light added */
++    float glow_radius;    /* its Gaussian sigma, in lines */
++    float curve_x;        /* glass bulge of the vertical edges */
++    float curve_y;        /* ... and of the horizontal ones */
++    float corner_radius;  /* in picture heights */
++    float vignette;       /* darkening towards the corners */
++} GlCrtLook;
++void gl_renderer_set_crt(const GlCrtLook *look);
++int  gl_renderer_crt_enabled(void);
++/* Internal scale of the pixel buffer passed to gl_renderer_present, so the CRT
++ * finds the native line grid in a supersampled CPU frame. */
++void gl_renderer_set_present_scale(int scale);
++
+ /* Select full native-wide mirror rendering instead of the centre-splice fast
+  * path. Textured edge expansion needs the complete mirror surface. */
+ void gl_renderer_set_wide_fast(int on);
+diff --git a/runtime/include/mod_plugins.h b/runtime/include/mod_plugins.h
+index 43eae197..eb4e933b 100644
+--- a/runtime/include/mod_plugins.h
++++ b/runtime/include/mod_plugins.h
+@@ -164,6 +164,30 @@ int psx_mod_set_auto_skip_fmv(int enabled);
+  */
+ int psx_mod_set_bezel_artwork(const char* path);
+ 
++/*
++ * Present game content as a CRT shows it (OpenGL renderer): a beam per PS1
++ * display line, a phosphor mask, glow, and optionally a television's curved
++ * glass. Presentation only -- guest state, VRAM and captures of the native
++ * frame are unchanged. Supersedes the host scanline setting while active.
++ * Values out of range are clamped. Returns 1 when recorded, 0 for NULL. Other
++ * renderers present without it.
++ */
++typedef struct PSXModCrtLook {
++    float scanlines;      /* 0..1: continuous picture -> separate beams */
++    int   mask_kind;      /* 0 none, 1 aperture grille, 2 slot mask */
++    float mask_triads;    /* mask triads across the picture's height */
++    float mask_strength;  /* 0..1 */
++    float luma_blur;      /* Gaussian sigma along a line, native pixels */
++    float chroma_blur;    /* the same for colour */
++    float glow_amount;    /* share of the diffused light added */
++    float glow_radius;    /* its Gaussian sigma, in lines */
++    float curve_x;        /* glass bulge of the vertical edges */
++    float curve_y;        /* ... and of the horizontal ones */
++    float corner_radius;  /* in picture heights */
++    float vignette;       /* darkening towards the corners */
++} PSXModCrtLook;
++int psx_mod_set_crt_look(const PSXModCrtLook* look);
++
+ /*
+  * Upper bounds for the two loading-speed knobs below. Both are generous on
+  * purpose: games surface them to players as free-form integers, and neither
+diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+index 896e3f68..dfc084ab 100644
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -327,6 +327,19 @@ static int           s_scanline_on = 0;
+ static float         s_scanline_strength = 0.5f;
+ static GLint         s_present_uScanline = -1, s_present_uScanStrength = -1;
+ static GLint         s_present_uScanLines = -1, s_present_uScanScale = -1;
++/* CRT presentation (host display enhancement; see gl_renderer_set_crt). Like
++ * the scanline state it is applied once, to game content only, and every draw
++ * with the present or interpolation program states whether it is on. While a
++ * CRT look is set it supersedes the plain scanline effect. */
++typedef struct GlCrtUniforms {
++    GLint on, src, tex, grid, area, scan, mask_kind, mask_pitch, mask_strength;
++    GLint blur, glow, curve, corner, vignette;
++} GlCrtUniforms;
++static int           s_crt_on = 0;
++static GlCrtLook     s_crt_look;
++static int           s_cpu_present_scale = 1;
++static GlCrtUniforms s_present_crt = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
++static GlCrtUniforms s_interp_crt  = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1};
+ static GLuint        s_interp_prog = 0, s_interp_tex[3];
+ static GLint         s_interp_uPrev = -1, s_interp_uCurr = -1;
+ static GLint         s_interp_uAlpha = -1, s_interp_uUvRect = -1;
+@@ -908,6 +921,166 @@ static const char *PRESENT_VS =
+     "  float mult = 1.0 - (u_scanline_strength * gate) * (1.0 - beam);\n" \
+     "  return rgb * mult;\n" \
+     "}\n"
++/* CRT presentation, shared by the present and interpolation shaders: the
++ * picture as a CRT shows it. Each PS1 display line becomes a beam whose light
++ * is a Gaussian across the line, wider where it is brighter, integrated over
++ * each output pixel so the lines stay clean at any window size. The signal is
++ * low-passed along each line (colour more than brightness on a television),
++ * the phosphor mask tints the output's own pixels without adding or losing
++ * light, light diffuses in the glass (glow), and a television's glass bulges
++ * with rounded, darkened corners. Lit in linear light: the tube's gamma 2.4
++ * in, the display's 2.2 out.
++ *
++ * The including shader defines vec3 crt_fetch(vec2 uv) for its own source.
++ * u_crt_src is the displayed rect of that source in texels (y = top row),
++ * u_crt_tex the texture size in texels, u_crt_grid the native columns and
++ * display lines across the rect, and u_crt_area the picture's rect in window
++ * pixels (GL origin, bottom-left). Everything else is the look, see GlCrtLook.
++ *
++ * Derived from the CRT model of the Weltall project (Crt.usf), collapsed into
++ * one pass: its separate glow blur becomes a 3x3 binomial of the signal. */
++#define PSX_CRT_UNIFORMS \
++    "uniform int   u_crt;\n" \
++    "uniform vec4  u_crt_src;\n" \
++    "uniform vec2  u_crt_tex;\n" \
++    "uniform vec2  u_crt_grid;\n" \
++    "uniform vec4  u_crt_area;\n" \
++    "uniform float u_crt_scan;\n" \
++    "uniform int   u_crt_mask_kind;\n" \
++    "uniform float u_crt_mask_pitch;\n" \
++    "uniform float u_crt_mask_strength;\n" \
++    "uniform vec2  u_crt_blur;\n" \
++    "uniform vec2  u_crt_glow;\n" \
++    "uniform vec2  u_crt_curve;\n" \
++    "uniform float u_crt_corner;\n" \
++    "uniform float u_crt_vignette;\n"
++#define PSX_CRT_FUNC \
++    "vec2 crt_uv(vec2 cell){\n" \
++    "  return (u_crt_src.xy + cell * (u_crt_src.zw / u_crt_grid)) / u_crt_tex;\n" \
++    "}\n" \
++    "vec3 crt_blur(vec2 cell, vec3 centre, float sigma){\n" \
++    "  float k = 0.5 / (sigma * sigma);\n" \
++    "  vec3 sum = centre; float wsum = 1.0;\n" \
++    "  for (int i = 1; i <= 3; i++) {\n" \
++    "    float w = exp(-k * float(i * i));\n" \
++    "    vec2 d = vec2(float(i), 0.0);\n" \
++    "    sum += w * (crt_fetch(crt_uv(cell - d)) + crt_fetch(crt_uv(cell + d)));\n" \
++    "    wsum += 2.0 * w;\n" \
++    "  }\n" \
++    "  return sum / wsum;\n" \
++    "}\n" \
++    /* The signal at a cell (column, line from the rect's top-left), in linear \
++     * light, low-passed along its line; NTSC YIQ keeps brightness sharper than \
++     * the colour that bleeds further. */ \
++    "vec3 crt_signal(vec2 cell){\n" \
++    "  vec3 c = crt_fetch(crt_uv(cell));\n" \
++    "  float sl = u_crt_blur.x, sc = u_crt_blur.y;\n" \
++    "  vec3 luma = sl > 0.05 ? crt_blur(cell, c, sl) : c;\n" \
++    "  if (sc > 0.05 && sc > sl + 0.01) {\n" \
++    "    vec3 chroma = crt_blur(cell, c, sc);\n" \
++    "    float y = dot(luma, vec3(0.299, 0.587, 0.114));\n" \
++    "    float i = dot(chroma, vec3(0.596, -0.274, -0.322));\n" \
++    "    float q = dot(chroma, vec3(0.211, -0.523, 0.312));\n" \
++    "    luma = vec3(y + 0.956 * i + 0.621 * q, y - 0.272 * i - 0.647 * q,\n" \
++    "                y - 1.106 * i + 1.703 * q);\n" \
++    "  }\n" \
++    "  return pow(clamp(luma, 0.0, 1.0), vec3(2.4));\n" \
++    "}\n" \
++    "vec3 crt_light(vec2 cell){\n" \
++    "  return pow(clamp(crt_fetch(crt_uv(cell)), 0.0, 1.0), vec3(2.4));\n" \
++    "}\n" \
++    /* Abramowitz and Stegun 7.1.26: within 1.5e-7. */ \
++    "float crt_erf(float x){\n" \
++    "  float a = abs(x);\n" \
++    "  float t = 1.0 / (1.0 + 0.3275911 * a);\n" \
++    "  float tail = ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t\n" \
++    "               - 0.284496736) * t + 0.254829592) * t * exp(-a * a);\n" \
++    "  return sign(x) * (1.0 - tail);\n" \
++    "}\n" \
++    "vec3 psx_crt(){\n" \
++    "  vec2 size = u_crt_area.zw;\n" \
++    "  float halfh = 0.5 * size.y;\n" \
++    "  float aspect = size.x / size.y;\n" \
++    "  vec2 pos = gl_FragCoord.xy - u_crt_area.xy;\n" \
++    "  pos.y = size.y - pos.y;\n" \
++    /* The glass bulges: each point shows the picture's point further from the \
++     * middle, the vertical edges bending as on a 4:3 tube of the picture's \
++     * height, the horizontal ones by as much however wide it is. */ \
++    "  vec2 flat_ = (pos - 0.5 * size) / halfh;\n" \
++    "  vec2 across = vec2(flat_.x / aspect, flat_.y);\n" \
++    "  vec2 bent = flat_ * (1.0 + u_crt_curve * vec2(flat_.y * flat_.y * (4.0 / 3.0) / aspect,\n" \
++    "                                               across.x * across.x));\n" \
++    "  vec2 shown = bent * halfh + 0.5 * size;\n" \
++    "  vec2 beyond = abs(bent * halfh) - (0.5 * size - u_crt_corner);\n" \
++    "  float cover = clamp(0.5 - (length(max(beyond, 0.0)) +\n" \
++    "                      min(max(beyond.x, beyond.y), 0.0) - u_crt_corner), 0.0, 1.0);\n" \
++    "  if (cover <= 0.0) return vec3(0.0);\n" \
++    "  vec2 grid = u_crt_grid;\n" \
++    "  float col  = shown.x / size.x * grid.x;\n" \
++    "  float line = shown.y / size.y * grid.y - 0.5;\n" \
++    /* Lines per output pixel. As a pixel approaches a line's height, fade the \
++     * beams and the mask into the continuous picture (they would alias). */ \
++    "  float pixel_h = grid.y / size.y;\n" \
++    "  float detail = 1.0 - smoothstep(0.26, 0.58, pixel_h);\n" \
++    "  float strength = u_crt_scan * detail;\n" \
++    "  vec3 light = crt_signal(vec2(col, clamp(line, 0.0, grid.y - 1.0) + 0.5));\n" \
++    "  if (strength > 0.0) {\n" \
++    "    float nearest = floor(line + 0.5);\n" \
++    "    float hp = 0.5 * pixel_h;\n" \
++    "    vec3 beam = vec3(0.0);\n" \
++    "    for (int k = -1; k <= 1; k++) {\n" \
++    "      float row = nearest + float(k);\n" \
++    "      if (row >= 0.0 && row < grid.y) {\n" \
++    "        vec3 c = crt_signal(vec2(col, row + 0.5));\n" \
++    "        float b = max(c.r, max(c.g, c.b));\n" \
++    "        float s = 1.0 / (1.41421356 * mix(0.25, 0.42, sqrt(b)));\n" \
++    "        float d = line - row;\n" \
++    "        beam += c * ((crt_erf((d + hp) * s) - crt_erf((d - hp) * s)) / (4.0 * hp));\n" \
++    "      }\n" \
++    "    }\n" \
++    "    light = mix(light, beam, strength);\n" \
++    "  }\n" \
++    /* The mask gathers the light a pixel would spread evenly into its \
++     * phosphors' stripes, so it neither makes nor loses light; where that \
++     * would take a channel past full, less of it shows (it fades from \
++     * highlights, keeping their light and colour). */ \
++    "  float mstr = u_crt_mask_strength * detail;\n" \
++    "  if (u_crt_mask_kind != 0 && mstr > 0.0) {\n" \
++    "    float p = u_crt_mask_pitch;\n" \
++    "    float x = floor(gl_FragCoord.x - u_crt_area.x);\n" \
++    "    float left = mod(x, p);\n" \
++    "    float stripe = p / 3.0;\n" \
++    "    vec3 starts = vec3(0.0, stripe, 2.0 * stripe);\n" \
++    "    vec3 lit = 3.0 * max(min(vec3(left + 1.0), starts + stripe) - max(vec3(left), starts), 0.0);\n" \
++    "    float brightest = max(light.r, max(light.g, light.b));\n" \
++    "    float amount = clamp((1.0 / max(brightest, 1.0e-4) - 1.0) / 2.0, 0.0, mstr);\n" \
++    "    if (u_crt_mask_kind == 2) {\n" \
++    /* Stagger a slot mask's gaps on the beam's cadence so a second vertical \
++     * grid cannot beat against the scanlines. */ \
++    "      float triad = floor(x / p);\n" \
++    "      float dist = abs(fract(line + 0.5 * mod(triad, 2.0)) - 0.5);\n" \
++    "      amount *= smoothstep(0.04, 0.25, dist);\n" \
++    "    }\n" \
++    "    light *= mix(vec3(1.0), lit, amount);\n" \
++    "  }\n" \
++    "  if (u_crt_glow.x > 0.0) {\n" \
++    /* Binomial taps sqrt(2) sigma apart: a Gaussian of glow-radius lines, \
++     * over cells a line square. */ \
++    "    float r = 1.41421356 * u_crt_glow.y;\n" \
++    "    vec2 d = vec2(r * grid.x * size.y / (grid.y * size.x), r);\n" \
++    "    vec2 here = vec2(col, line + 0.5);\n" \
++    "    vec3 g = 0.25 * crt_light(here);\n" \
++    "    g += 0.125 * (crt_light(here + vec2(d.x, 0.0)) + crt_light(here - vec2(d.x, 0.0)) +\n" \
++    "                  crt_light(here + vec2(0.0, d.y)) + crt_light(here - vec2(0.0, d.y)));\n" \
++    "    g += 0.0625 * (crt_light(here + d) + crt_light(here - d) +\n" \
++    "                   crt_light(here + vec2(d.x, -d.y)) + crt_light(here + vec2(-d.x, d.y)));\n" \
++    "    light += u_crt_glow.x * g;\n" \
++    "  }\n" \
++    "  vec2 vb = bent / vec2(aspect, 1.0);\n" \
++    "  float corner = 0.5 * dot(vb, vb);\n" \
++    "  light *= 1.0 - u_crt_vignette * corner * corner;\n" \
++    "  return pow(clamp(light, 0.0, 1.0), vec3(1.0 / 2.2)) * cover;\n" \
++    "}\n"
+ static const char *PRESENT_FS =
+     "#version 330\n"
+     "in vec2 v_uv; uniform sampler2D u_tex; out vec4 frag;\n"
+@@ -945,7 +1118,11 @@ static const char *PRESENT_FS =
+     "  return r;\n"
+     "}\n"
+     PSX_SCANLINE_FUNC
++    PSX_CRT_UNIFORMS
++    "vec3 crt_fetch(vec2 uv){ return texture(u_tex, uv).rgb; }\n"
++    PSX_CRT_FUNC
+     "void main(){\n"
++    "  if (u_crt != 0) { frag = vec4(psx_crt(), 1.0); return; }\n"
+     "  vec2 uv = v_uv;\n"
+     "  vec4 c;\n"
+     "  if (u_sharp == 2) { c = bicubic(uv); }\n"
+@@ -973,8 +1150,8 @@ static const char *INTERP_FS =
+     "uniform float u_alpha; uniform int u_blend_mode; out vec4 frag;\n"
+     PSX_SCANLINE_UNIFORMS
+     PSX_SCANLINE_FUNC
+-    "void main(){\n"
+-    "  vec4 prev=texture(u_prev,v_uv), curr=texture(u_curr,v_uv);\n"
++    "vec4 interp_blend(vec2 uv){\n"
++    "  vec4 prev=texture(u_prev,uv), curr=texture(u_curr,uv);\n"
+     "  float alpha=u_alpha;\n"
+     "  if(u_blend_mode==1){\n"
+     "    vec3 d=abs(prev.rgb-curr.rgb);\n"
+@@ -982,7 +1159,14 @@ static const char *INTERP_FS =
+     "    float safe_blend=1.0-smoothstep(0.08,0.20,change);\n"
+     "    alpha=mix(step(0.5,u_alpha),u_alpha,safe_blend);\n"
+     "  }\n"
+-    "  vec4 c=mix(prev,curr,alpha);\n"
++    "  return mix(prev,curr,alpha);\n"
++    "}\n"
++    PSX_CRT_UNIFORMS
++    "vec3 crt_fetch(vec2 uv){ return interp_blend(uv).rgb; }\n"
++    PSX_CRT_FUNC
++    "void main(){\n"
++    "  if (u_crt != 0) { frag = vec4(psx_crt(), 1.0); return; }\n"
++    "  vec4 c=interp_blend(v_uv);\n"
+     "  c.rgb=psx_scanline(c.rgb, v_uv.y);\n"
+     "  frag=c;\n"
+     "}\n";
+@@ -2693,10 +2877,13 @@ static void present_set_sharp(int mode, int tex_w, int tex_h,
+  * every content draw must state its own choice. */
+ static void present_set_scanline(GLint uOn, GLint uStr, GLint uLines,
+                                  GLint uScale, int pitch_lines, int disp_lines,
+-                                 int out_h) {
++                                 int out_h, const GlCrtUniforms *crt) {
++    /* Every draw starts with the CRT off; a game-content draw turns it on
++     * afterwards (present_set_crt), so OSD/bezel/hold-last never get it. */
++    if (crt->on >= 0) p_glUniform1i(crt->on, 0);
+     if (uOn < 0) return;
+-    int on = (s_scanline_on && pitch_lines > 0 && disp_lines > 0 && out_h > 0)
+-                 ? 1 : 0;
++    int on = (s_scanline_on && !s_crt_on && pitch_lines > 0 &&
++              disp_lines > 0 && out_h > 0) ? 1 : 0;
+     p_glUniform1i(uOn, on);
+     if (!on) return;
+     if (uStr >= 0)   p_glUniform1f(uStr, s_scanline_strength);
+@@ -2706,11 +2893,91 @@ static void present_set_scanline(GLint uOn, GLint uStr, GLint uLines,
+ #define PRESENT_SCANLINE(pitch, disp, oh)                                   \
+     present_set_scanline(s_present_uScanline, s_present_uScanStrength,      \
+                          s_present_uScanLines, s_present_uScanScale,        \
+-                         (pitch), (disp), (oh))
++                         (pitch), (disp), (oh), &s_present_crt)
+ #define INTERP_SCANLINE(pitch, disp, oh)                                    \
+     present_set_scanline(s_interp_uScanline, s_interp_uScanStrength,        \
+                          s_interp_uScanLines, s_interp_uScanScale,          \
+-                         (pitch), (disp), (oh))
++                         (pitch), (disp), (oh), &s_interp_crt)
++
++static void crt_locate_uniforms(GLuint prog, GlCrtUniforms *u) {
++    u->on            = p_glGetUniformLocation(prog, "u_crt");
++    u->src           = p_glGetUniformLocation(prog, "u_crt_src");
++    u->tex           = p_glGetUniformLocation(prog, "u_crt_tex");
++    u->grid          = p_glGetUniformLocation(prog, "u_crt_grid");
++    u->area          = p_glGetUniformLocation(prog, "u_crt_area");
++    u->scan          = p_glGetUniformLocation(prog, "u_crt_scan");
++    u->mask_kind     = p_glGetUniformLocation(prog, "u_crt_mask_kind");
++    u->mask_pitch    = p_glGetUniformLocation(prog, "u_crt_mask_pitch");
++    u->mask_strength = p_glGetUniformLocation(prog, "u_crt_mask_strength");
++    u->blur          = p_glGetUniformLocation(prog, "u_crt_blur");
++    u->glow          = p_glGetUniformLocation(prog, "u_crt_glow");
++    u->curve         = p_glGetUniformLocation(prog, "u_crt_curve");
++    u->corner        = p_glGetUniformLocation(prog, "u_crt_corner");
++    u->vignette      = p_glGetUniformLocation(prog, "u_crt_vignette");
++}
++
++/* Turn the CRT on for a game-content draw into the currently-bound program,
++ * after its PRESENT_SCANLINE/INTERP_SCANLINE call.
++ *   src_*  the displayed rect of the bound texture, in texels (y = top row)
++ *   tex_*  that texture's size in texels
++ *   cols/lines  native columns and PS1 display lines across the rect
++ *   lx..lh the picture's rect in the window (the current viewport) */
++static void present_set_crt(const GlCrtUniforms *u, int src_x, int src_y,
++                            int src_w, int src_h, int tex_w, int tex_h,
++                            int cols, int lines, int lx, int ly, int lw, int lh) {
++    if (!s_crt_on || u->on < 0 || src_w <= 0 || src_h <= 0 || tex_w <= 0 ||
++        tex_h <= 0 || cols <= 0 || lines <= 0 || lw <= 0 || lh <= 0)
++        return;
++    const GlCrtLook *k = &s_crt_look;
++    /* The mask's triads keep their share of the picture at any size, three
++     * output pixels at the least. */
++    float pitch = (k->mask_triads > 0.f) ? (float)lh / k->mask_triads : 3.f;
++    pitch = (float)(int)(pitch + 0.5f);
++    if (pitch < 3.f) pitch = 3.f;
++    p_glUniform1i(u->on, 1);
++    p_glUniform4f(u->src, (float)src_x, (float)src_y, (float)src_w, (float)src_h);
++    p_glUniform2f(u->tex, (float)tex_w, (float)tex_h);
++    p_glUniform2f(u->grid, (float)cols, (float)lines);
++    p_glUniform4f(u->area, (float)lx, (float)ly, (float)lw, (float)lh);
++    p_glUniform1f(u->scan, k->scanlines);
++    p_glUniform1i(u->mask_kind, k->mask_kind);
++    p_glUniform1f(u->mask_pitch, pitch);
++    p_glUniform1f(u->mask_strength, k->mask_strength);
++    p_glUniform2f(u->blur, k->luma_blur, k->chroma_blur);
++    p_glUniform2f(u->glow, k->glow_amount, k->glow_radius);
++    p_glUniform2f(u->curve, k->curve_x, k->curve_y);
++    p_glUniform1f(u->corner, k->corner_radius * (float)lh);
++    p_glUniform1f(u->vignette, k->vignette);
++}
++
++static float crt_clamp(float v, float lo, float hi) {
++    return v != v ? lo : v < lo ? lo : v > hi ? hi : v;
++}
++
++void gl_renderer_set_crt(const GlCrtLook *look) {
++    if (!look) { s_crt_on = 0; return; }
++    GlCrtLook k = *look;
++    k.scanlines     = crt_clamp(k.scanlines, 0.f, 1.f);
++    if (k.mask_kind < 0 || k.mask_kind > 2) k.mask_kind = 0;
++    k.mask_triads   = crt_clamp(k.mask_triads, 0.f, 4096.f);
++    k.mask_strength = crt_clamp(k.mask_strength, 0.f, 1.f);
++    k.luma_blur     = crt_clamp(k.luma_blur, 0.f, 2.f);
++    k.chroma_blur   = crt_clamp(k.chroma_blur, 0.f, 2.f);
++    k.glow_amount   = crt_clamp(k.glow_amount, 0.f, 1.f);
++    k.glow_radius   = crt_clamp(k.glow_radius, 0.f, 8.f);
++    k.curve_x       = crt_clamp(k.curve_x, 0.f, 0.5f);
++    k.curve_y       = crt_clamp(k.curve_y, 0.f, 0.5f);
++    k.corner_radius = crt_clamp(k.corner_radius, 0.f, 0.5f);
++    k.vignette      = crt_clamp(k.vignette, 0.f, 1.f);
++    s_crt_look = k;
++    s_crt_on = 1;
++}
++
++int gl_renderer_crt_enabled(void) { return s_crt_on; }
++
++void gl_renderer_set_present_scale(int scale) {
++    s_cpu_present_scale = scale > 0 ? scale : 1;
++}
+ 
+ /* Display aspect for the present letterbox. Default 4:3 (native). When a wide
+  * aspect is configured the 4:3 frame is stretched into it — paired with the
+@@ -3014,6 +3281,8 @@ int gl_renderer_init_context(SDL_Window *win) {
+                 p_glGetUniformLocation(s_interp_prog, "u_scanline_lines");
+             s_interp_uScanScale =
+                 p_glGetUniformLocation(s_interp_prog, "u_scanline_scale");
++            crt_locate_uniforms(s_present_prog, &s_present_crt);
++            crt_locate_uniforms(s_interp_prog, &s_interp_crt);
+             s_interp_uPrev = p_glGetUniformLocation(s_interp_prog, "u_prev");
+             s_interp_uCurr = p_glGetUniformLocation(s_interp_prog, "u_curr");
+             s_interp_uAlpha = p_glGetUniformLocation(s_interp_prog, "u_alpha");
+@@ -3144,6 +3413,15 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
+     /* CPU present texture holds exactly the display rect, so v_uv spans it and
+      * pitch == display height == src_h. */
+     PRESENT_SCANLINE(src_h, src_h, lh);
++    {
++        /* The CPU texture holds the display rect at the caller's internal
++         * scale (gl_renderer_set_present_scale); crt lines are native. */
++        const int s = (s_cpu_present_scale > 1 && src_h % s_cpu_present_scale == 0)
++                          ? s_cpu_present_scale : 1;
++        const int shown_w = crop ? content_w : src_w;
++        present_set_crt(&s_present_crt, 0, 0, shown_w, src_h, src_w, src_h,
++                        shown_w / s, src_h / s, lx, ly, lw, lh);
++    }
+     if (crop) {
+         /* Cropped present keeps left-aligned content; still inset so linear
+          * AA does not blend the cut column with undefined border texels. */
+@@ -4014,6 +4292,13 @@ static void interp_draw_quad(float alpha, int lx, int ly, int lw, int lh) {
+     /* Interp textures hold exactly the display rect (uv_rect is 0..1), so pitch
+      * == display height == s_interp_h. */
+     INTERP_SCANLINE(s_interp_h, s_interp_h, lh);
++    /* Interp textures are captured at the internal scale (interp_capture). */
++    {
++        const int s = s_scale > 0 ? s_scale : 1;
++        present_set_crt(&s_interp_crt, 0, 0, s_interp_w, s_interp_h,
++                        s_interp_w, s_interp_h, s_interp_w / s, s_interp_h / s,
++                        lx, ly, lw, lh);
++    }
+     p_glBindVertexArray(s_present_vao);
+     glDrawArrays(GL_TRIANGLES, 0, 3);
+     p_glBindVertexArray(0);
+@@ -4250,6 +4535,12 @@ static void present_target_quad(GLuint tex, int tex_w, int tex_h,
+      * v_flip=0 is the already-composed hold-last drawable (scanlines, if any,
+      * are already baked) — skip it. */
+     PRESENT_SCANLINE(v_flip ? tex_h : 0, v_flip ? h : 0, lh);
++    /* Same grid as the scanline: x/y/w/h and tex_w/tex_h are native VRAM (or
++     * wide-surface) units, one texel row per PS1 line. Not for the composed
++     * hold-last drawable (v_flip=0), which already carries the effect. */
++    if (v_flip)
++        present_set_crt(&s_present_crt, x, y, w, h, tex_w, tex_h, w, h,
++                        lx, ly, lw, lh);
+     /* Half-texel inset: with GL_LINEAR, corner-mapped UVs make the outermost
+      * dest pixels blend the border texel with VRAM outside the content rect
+      * (visible edge stripe with AA on). Center-mapped UVs keep edge samples
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index a15abf61..208fdb91 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -1495,6 +1495,30 @@ extern "C" int psx_mod_set_bezel_artwork(const char* path) {
+     return 1;
+ }
+ 
++extern "C" int psx_mod_set_crt_look(const PSXModCrtLook* look) {
++    if (!look) return 0;
++    GlCrtLook k;
++    k.scanlines     = look->scanlines;
++    k.mask_kind     = look->mask_kind;
++    k.mask_triads   = look->mask_triads;
++    k.mask_strength = look->mask_strength;
++    k.luma_blur     = look->luma_blur;
++    k.chroma_blur   = look->chroma_blur;
++    k.glow_amount   = look->glow_amount;
++    k.glow_radius   = look->glow_radius;
++    k.curve_x       = look->curve_x;
++    k.curve_y       = look->curve_y;
++    k.corner_radius = look->corner_radius;
++    k.vignette      = look->vignette;
++    gl_renderer_set_crt(&k);
++    /* The CRT is a pass of the OpenGL presenter; like bezel artwork and frame
++     * interpolation, selecting it selects that renderer before the window and
++     * renderer are created. */
++    g_video_renderer = 1;
++    std::fprintf(stdout, "psxrecomp: mod selected CRT presentation\n");
++    return 1;
++}
++
+ extern "C" int psx_mod_set_load_acceleration(
+     uint32_t wall_clock_multiplier, uint32_t release_frames) {
+     /* Host pacing only changes how fast wall-clock time is fed to a load; every
+@@ -7380,6 +7404,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+          * right-edge jump the old comment describes is 0 with filtering on.
+          * Set video AA off to get nearest back. */
+         gl_renderer_set_fmv_filter(g_video_fmv_filter);
++        gl_renderer_set_present_scale(active_scale);
+         gl_renderer_present(sdl_pixel_buf, src_w, src_h,
+                             g_video_aa ? 1 : 0,
+                             pin_43 ? 1 : 0, 0 /* full width */);
+@@ -13131,6 +13156,7 @@ int main(int argc, char** argv) {
+     if (!turbo_loads_offered)
+         g_turbo_loads_enabled = 0;
+     g_frame_interpolation_blend = g_frame_interpolation_blend_default;
++    gl_renderer_set_crt(NULL);   /* mod-owned: only an active CRT plugin sets it */
+     mod_runtime_activate_plugins();
+     apply_netplay_local_viewport_aspect(net_cfg.enabled);
+     for (int i = 0; i < PSX_MAX_PLAYERS; ++i) {

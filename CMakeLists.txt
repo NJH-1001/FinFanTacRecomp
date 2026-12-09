@@ -11,6 +11,32 @@ endif()
 
 project(FinFanTacRecomp LANGUAGES C CXX)
 
+# --- Android (android/ Gradle project) --------------------------------------
+# The APK is built from code generated on a desktop from the player's own disc;
+# nothing is generated or compiled on the device. Its Java launcher replaces
+# the Dear ImGui launcher and setup wizard, so those desktop-only surfaces
+# (and netplay, rewind and Vulkan) are switched off here.
+if(ANDROID)
+    set(PSX_RECOMP_UI OFF CACHE BOOL "Android uses its own launcher activity" FORCE)
+    set(PSX_NETPLAY OFF CACHE BOOL "Single-player title" FORCE)
+    set(PSX_REWIND OFF CACHE BOOL "Build local rewind (requires retcomm-rbengine)" FORCE)
+    set(PSX_ENABLE_VULKAN OFF CACHE BOOL "Vulkan backend is desktop-only" FORCE)
+    set(PSX_SDL_BACKEND SDL3 CACHE STRING "SDL backend" FORCE)
+    option(FFT_ANDROID_COMPILE_CHECK
+        "Build the Android library without generated game code. For CI compile checks only: the result cannot play." OFF)
+    # The APK carries only the bundled MIT OpenBIOS, recompiled with the game.
+    set(PSXRECOMP_BIOS_STEMS "OpenBIOS" CACHE STRING "BIOS backends to link" FORCE)
+    if(FFT_ANDROID_COMPILE_CHECK)
+        set(PSXRECOMP_FORCE_SETUP_HOST ON CACHE BOOL "Android compile check" FORCE)
+        set(PSXRECOMP_ALLOW_NO_BIOS ON CACHE BOOL "Android compile check" FORCE)
+    else()
+        set(PSXRECOMP_REQUIRE_GAME_C ON CACHE BOOL
+            "Android cannot generate on device; generate on a desktop first" FORCE)
+    endif()
+    set(FFT_ANDROID_RUNTIME_DIR "" CACHE PATH
+        "Directory the Gradle build packages as APK assets (runtime data)")
+endif()
+
 # --- Opt-in product surfaces (OFF by default in the framework) -------------
 # Scaffold prompts / flags fill these. Without recomp-ui, PSX_RECOMP_UI is OFF.
 # Setup-host CI requires WIZARD_CMAKE_BLOCK / ENABLE_SETUP_WIZARD (FORCE_SETUP_HOST
@@ -50,7 +76,7 @@ psxrecomp_add_game_runtime(psx-runtime
     CODEGEN_SETUP_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/codegen_setup.c"
 )
 
-target_sources(psx-runtime PRIVATE src/fft_widescreen.c)
+target_sources(psx-runtime PRIVATE src/fft_widescreen.c src/fft_crt.c)
 
 # Stage runtime configs next to the exe for direct build/ launches. Only copy
 # files that exist — never fail POST_BUILD when game_options.toml is absent.
@@ -68,4 +94,28 @@ endforeach()
 # Install the initial keyboard layout without replacing a player's rebindings.
 if(NOT EXISTS "${CMAKE_CURRENT_BINARY_DIR}/keybinds.ini")
     configure_file(keybinds.ini keybinds.ini COPYONLY)
+endif()
+
+# Mirror the runtime data staged beside libmain.so (game configs, OpenBIOS,
+# the mod catalog, icons) into the directory Gradle packages as APK assets.
+# The launcher activity installs it into the app data directory, which the
+# runtime uses as its anchor (psx_android.c). Every ABI stages identical
+# files, so concurrent per-ABI builds merge into the same tree safely.
+if(ANDROID AND FFT_ANDROID_RUNTIME_DIR)
+    set(_fft_rt "${FFT_ANDROID_RUNTIME_DIR}")
+    set(_fft_from "$<TARGET_FILE_DIR:psx-runtime>")
+    add_custom_command(TARGET psx-runtime POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${_fft_rt}/mods"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${_fft_from}/bios" "${_fft_rt}/bios"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${_fft_from}/mods/bundled" "${_fft_rt}/mods/bundled"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${_fft_from}/assets" "${_fft_rt}/assets"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/game.toml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/game_options.toml"
+            "${CMAKE_CURRENT_SOURCE_DIR}/gamecontrollerdb.txt"
+            "${CMAKE_CURRENT_SOURCE_DIR}/keybinds.ini"
+            "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
+            "${_fft_rt}/"
+        COMMENT "Staging Android runtime assets in ${_fft_rt}"
+        VERBATIM)
 endif()

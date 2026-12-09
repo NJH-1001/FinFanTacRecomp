@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generic controller mark; no game artwork. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFC9A227"
+        android:pathData="M34,42h40a12,12 0,0 1,12 12v6a12,12 0,0 1,-21 8l-3,-4h-16l-3,4a12,12 0,0 1,-21 -8v-6a12,12 0,0 1,12 -12z" />
+    <path
+        android:fillColor="#FF1B1B26"
+        android:pathData="M37,49h4v4h4v4h-4v4h-4v-4h-4v-4h4z" />
+    <path
+        android:fillColor="#FF1B1B26"
+        android:pathData="M70,48m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M70,60m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M64,54m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0M76,54m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+</vector>

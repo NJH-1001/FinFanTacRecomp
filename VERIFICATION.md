@@ -95,3 +95,32 @@ upstream-disabled tests unchanged). The staged audit passed for 42 text files
 and two pinned submodule links. Both upstream commit pins were fetched through
 the public GitHub API without authentication. Representative disc, generated
 code, card, capture, build, credential and release paths all match ignore rules.
+
+## Android port - 2026-12-04
+
+Build-level verification only, on Linux x86-64 with NDK r27c
+(27.2.12479018), SDL 3.4.10, AGP 8.7.3 and Gradle 8.14.3. No Android device
+or emulator was available (no hardware virtualization), so **nothing has been
+run on Android yet**.
+
+- `patches/psxrecomp-android.patch` applies on top of the FFT patch from a
+  pristine pinned checkout; `tools/bootstrap.py` applies the stack once and
+  `--check` verifies it.
+- Fiber backend: `android/tests/fiber_switch_test.c` passes for x86-64
+  (native, `-O0` and `-O2`) and for arm64 (glibc cross build under
+  qemu-aarch64). It checks resume order, caller integer/FP state and fiber FP
+  state across switches.
+- `tools/android.py build --compile-check --abi arm64-v8a --abi x86_64`
+  produced a signed release APK with `lib/<abi>/libmain.so`, the runtime data
+  under `assets/runtime/` (game.toml, OpenBIOS and notice, five bundled mod
+  manifests, keybinds, controller mappings) and the Java launcher. With
+  OpenBIOS C generated locally (MIT image, no disc needed), both ABIs link the
+  recompiled `OpenBIOS` backend. ELF LOAD segments are 16 KiB-aligned and the
+  APK passes `zipalign -c -P 16`. `SDL_main` and SDL's JNI entry points are
+  exported from `libmain.so`.
+- No generated FFT game code was available here, so the full game link,
+  boot, rendering, audio, input, touch controls, disc import, the 16:9 mod
+  and saves on a device remain untested.
+- Desktop regression check: the Linux x86-64 setup host builds with the
+  Android patch applied and passes the portable-setup smoke test (exit 1,
+  "first-run setup host").

@@ -1,0 +1,554 @@
+diff --git a/runtime/include/psx_android.h b/runtime/include/psx_android.h
+new file mode 100644
+index 00000000..e84616b5
+--- /dev/null
++++ b/runtime/include/psx_android.h
+@@ -0,0 +1,26 @@
++/* psx_android.h — Android host glue (see src/psx_android.c). */
++#ifndef PSX_ANDROID_H
++#define PSX_ANDROID_H
++
++#if defined(__ANDROID__)
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef int (*psx_android_main_fn)(int argc, char** argv);
++
++/* Resolve and enter the app data directory, forward stdio to logcat, then run
++ * fn on a large-stack thread and return its result. Consumes a leading
++ * "--data-dir <path>" argument pair. */
++int psx_android_run_main(psx_android_main_fn fn, int argc, char** argv);
++
++/* The data directory chosen by psx_android_run_main, or NULL. */
++const char* psx_android_data_dir(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* __ANDROID__ */
++#endif /* PSX_ANDROID_H */
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 113ce39a..f2d07efa 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -327,6 +327,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
+     ${PSXRECOMP_ROOT}/runtime/src/frame_interpolation.c
+     ${PSXRECOMP_ROOT}/runtime/src/host_time.c
+     ${PSXRECOMP_ROOT}/runtime/src/psx_fiber.c
++    ${PSXRECOMP_ROOT}/runtime/src/psx_android.c
+     ${PSXRECOMP_ROOT}/runtime/src/sio.c
+     ${PSXRECOMP_ROOT}/runtime/src/memcard.c
+     ${PSXRECOMP_ROOT}/runtime/src/debug_server.c
+@@ -1319,12 +1320,24 @@ function(psxrecomp_add_runtime_target target)
+         set(mode_source ${PSXRECOMP_ROOT}/runtime/src/stub_interpreter.c)
+     endif()
+ 
+-    add_executable(${target}
+-        ${PSXRECOMP_RUNTIME_SOURCES}
+-        ${mode_source}
+-        ${generated_sources}
+-        ${PSXRT_EXTRAS_SOURCES}
+-    )
++    if(ANDROID)
++        # Android has no executables: SDLActivity loads libmain.so and calls
++        # SDL_main (SDL_main.h renames main() in main.cpp). The same sources
++        # link as a shared library; OUTPUT_NAME is forced to "main" below.
++        add_library(${target} SHARED
++            ${PSXRECOMP_RUNTIME_SOURCES}
++            ${mode_source}
++            ${generated_sources}
++            ${PSXRT_EXTRAS_SOURCES}
++        )
++    else()
++        add_executable(${target}
++            ${PSXRECOMP_RUNTIME_SOURCES}
++            ${mode_source}
++            ${generated_sources}
++            ${PSXRT_EXTRAS_SOURCES}
++        )
++    endif()
+     target_link_libraries(${target} PRIVATE chdr-static)
+     # audio_trace.c uses C11 atomics. Make the runtime's actual language
+     # requirement explicit instead of relying on a parent project's global
+@@ -1375,7 +1388,12 @@ function(psxrecomp_add_runtime_target target)
+     else()
+         set(_psxrt_overlay_flavor 0)
+     endif()
+-    set_target_properties(${target} PROPERTIES OUTPUT_NAME "${_psxrt_exe_name}")
++    if(ANDROID AND NOT PSXRT_ORACLE)
++        # SDLActivity.getLibraries() loads "main" by default.
++        set_target_properties(${target} PROPERTIES OUTPUT_NAME "main")
++    else()
++        set_target_properties(${target} PROPERTIES OUTPUT_NAME "${_psxrt_exe_name}")
++    endif()
+ 
+     # Publish the OVERLAY CODEGEN FLAVOR this target links with, for the same
+     # reason the exe name is published just below: so nothing downstream has to
+@@ -1916,16 +1934,25 @@ function(psxrecomp_add_runtime_target target)
+         if(CMAKE_DL_LIBS)
+             target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS})
+         endif()
++        if(ANDROID)
++            # GLES 3 + EGL for gpu_gl_renderer.c (GLSL ES 3.00 shaders),
++            # liblog for the stdout/stderr bridge, libandroid for SDL.
++            target_link_libraries(${target} PRIVATE GLESv3 EGL android log)
++        endif()
+         # GL for gpu_gl_renderer.c. Do NOT hardcode OpenGL::GL: FindOpenGL
+         # reports OpenGL as found on a GLVND host that has libOpenGL.so but no
+         # legacy libGL.so / glx.h (Steam Deck), yet never creates that target —
+         # which then fails at generate time. recomp_resolve_gl() picks whatever
+         # the host actually has; see recomp-ui/cmake/recomp_gl.cmake.
+-        if(NOT COMMAND recomp_resolve_gl
++        if(ANDROID)
++            # Linked above; desktop GL discovery does not apply.
++        elseif(NOT COMMAND recomp_resolve_gl
+            AND RECOMP_UI_ROOT AND EXISTS "${RECOMP_UI_ROOT}/cmake/recomp_gl.cmake")
+             include("${RECOMP_UI_ROOT}/cmake/recomp_gl.cmake")
+         endif()
+-        if(COMMAND recomp_resolve_gl)
++        if(ANDROID)
++            # GLES linked above.
++        elseif(COMMAND recomp_resolve_gl)
+             recomp_resolve_gl(_psx_gl_target)
+             target_link_libraries(${target} PRIVATE ${_psx_gl_target})
+         else()
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index ae68c688..a15abf61 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -111,6 +111,9 @@ extern "C" void psx_game_codegen_forward_if_built(int argc, char** argv);
+ #include <SDL3/SDL_main.h>
+ #endif
+ #include "psx_sdl_audio.h"
++#if defined(__ANDROID__)
++#include "psx_android.h"
++#endif
+ #if defined(PSX_WEB)
+ #include <emscripten/emscripten.h>
+ #endif
+@@ -2136,6 +2139,12 @@ static std::filesystem::path exe_dir_from_argv(const char* argv0) {
+             exe_dir = fs::path(std::wstring(buf, buf + n)).parent_path();
+         }
+     }
++#endif
++#if defined(__ANDROID__)
++    // Android has no executable directory: libmain.so sits in a read-only,
++    // per-install path. The launcher activity installs the runtime files in
++    // the app data directory, which psx_android_run_main() publishes.
++    if (const char* data_dir = psx_android_data_dir()) exe_dir = fs::path(data_dir);
+ #endif
+     // Inside an AppImage the binary lives in a read-only mount and argv[0] can
+     // be a bare name or symlink (launched via PATH / a .desktop file). $APPIMAGE
+@@ -10950,7 +10959,16 @@ namespace {
+ }  // namespace
+ #endif
+ 
++#if defined(__ANDROID__)
++static int psx_runtime_main(int argc, char** argv);
++/* SDL_main.h renames this to SDL_main; SDLActivity calls it on a Java thread. */
++int main(int argc, char** argv) {
++    return psx_android_run_main(psx_runtime_main, argc, argv);
++}
++static int psx_runtime_main(int argc, char** argv) {
++#else
+ int main(int argc, char** argv) {
++#endif
+     /* Force line-buffered output so messages appear even if killed. */
+     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
+     std::setvbuf(stderr, nullptr, _IOLBF, BUFSIZ);
+@@ -13253,6 +13271,17 @@ session_reboot:
+                              "(PSX_ENABLE_VULKAN=OFF); using OpenGL instead.\n");
+         g_video_renderer = 1;
+     }
++#endif
++#if defined(__ANDROID__)
++    /* The OpenGL backend targets desktop GL 3.3 core (GLSL 330) and Vulkan is
++     * not built for Android. Present through SDL_Renderer (GLES) with the
++     * software rasterizer, whatever the config, CLI or settings asked for. */
++    if (g_video_renderer != 0) {
++        std::fprintf(stdout, "psxrecomp: Android build uses the software "
++                             "renderer (requested %s).\n",
++                     g_video_renderer == 2 ? "vulkan" : "opengl");
++        g_video_renderer = 0;
++    }
+ #endif
+     /* Netplay: CPU VRAM is digest/snap authority. Prefer dual-raster OpenGL
+      * (SW@1× + GL@settings SSAA FBO present, never glReadPixels). Vulkan
+diff --git a/runtime/src/psx_android.c b/runtime/src/psx_android.c
+new file mode 100644
+index 00000000..a5b4c7d4
+--- /dev/null
++++ b/runtime/src/psx_android.c
+@@ -0,0 +1,165 @@
++/*
++ * psx_android.c — Android host glue for the runtime entry point.
++ *
++ * SDLActivity loads libmain.so and calls SDL_main (main() in main.cpp, renamed
++ * by SDL_main.h) on a Java thread with a small default stack. Desktop builds
++ * get an 8 MiB (Linux/macOS) or 64 MiB (Windows, linked explicitly) main
++ * stack, so the runtime runs on a dedicated pthread with the Windows size.
++ * SDL treats whichever thread initializes video/events as its main thread,
++ * so moving the whole runtime onto that pthread is transparent to SDL.
++ *
++ * It also:
++ *   - anchors every runtime file on the app's data directory: the APK's
++ *     launcher activity installs game.toml, bios/, mods/, assets/ and the
++ *     imported disc there, and exe_dir_from_argv() honors
++ *     PSX_ANDROID_DATA_DIR (an executable directory does not exist here);
++ *   - forwards stdout/stderr to logcat (tag "psxrecomp"), since Android
++ *     discards both streams for app processes.
++ */
++#if defined(__ANDROID__)
++
++#include "psx_android.h"
++
++#include <SDL3/SDL.h>
++#include <SDL3/SDL_system.h>
++#include <android/log.h>
++#include <errno.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#define PSX_ANDROID_MAIN_STACK_BYTES (64u * 1024u * 1024u)
++
++static void* psx_android_log_pump(void* arg)
++{
++    int fd = (int)(intptr_t)arg;
++    char buf[1024];
++    size_t used = 0;
++    for (;;) {
++        ssize_t n = read(fd, buf + used, sizeof(buf) - 1 - used);
++        if (n <= 0) {
++            if (n < 0 && errno == EINTR) continue;
++            break;
++        }
++        used += (size_t)n;
++        buf[used] = '\0';
++        char* line = buf;
++        char* nl;
++        while ((nl = strchr(line, '\n')) != NULL) {
++            *nl = '\0';
++            __android_log_write(ANDROID_LOG_INFO, "psxrecomp", line);
++            line = nl + 1;
++        }
++        used = strlen(line);
++        if (used == sizeof(buf) - 1) {   /* overlong line: flush as-is */
++            __android_log_write(ANDROID_LOG_INFO, "psxrecomp", line);
++            used = 0;
++        } else if (line != buf) {
++            memmove(buf, line, used + 1);
++        }
++    }
++    close(fd);
++    return NULL;
++}
++
++static void psx_android_redirect_stdio(void)
++{
++    static int s_done = 0;
++    int pipe_fds[2];
++    if (s_done || pipe(pipe_fds) != 0) return;
++    s_done = 1;
++    setvbuf(stdout, NULL, _IOLBF, 0);
++    setvbuf(stderr, NULL, _IOLBF, 0);
++    dup2(pipe_fds[1], STDOUT_FILENO);
++    dup2(pipe_fds[1], STDERR_FILENO);
++    close(pipe_fds[1]);
++    pthread_t thread;
++    if (pthread_create(&thread, NULL, psx_android_log_pump,
++                       (void*)(intptr_t)pipe_fds[0]) == 0)
++        pthread_detach(thread);
++}
++
++/* The launcher activity passes the directory it populated as the first
++ * argument after the program name ("--data-dir <path>"); fall back to SDL's
++ * app-specific external storage, then internal storage. */
++static const char* psx_android_resolve_data_dir(int* argc, char** argv)
++{
++    if (*argc >= 3 && strcmp(argv[1], "--data-dir") == 0 && argv[2][0]) {
++        const char* dir = argv[2];
++        for (int i = 3; i <= *argc; i++) argv[i - 2] = argv[i];
++        *argc -= 2;
++        return dir;
++    }
++    const char* dir = NULL;
++    if (SDL_GetAndroidExternalStorageState() & SDL_ANDROID_EXTERNAL_STORAGE_WRITE)
++        dir = SDL_GetAndroidExternalStoragePath();
++    if (!dir || !dir[0]) dir = SDL_GetAndroidInternalStoragePath();
++    return dir;
++}
++
++typedef struct {
++    psx_android_main_fn fn;
++    int                 argc;
++    char**              argv;
++    int                 result;
++} psx_android_main_call;
++
++static void* psx_android_main_thread(void* opaque)
++{
++    psx_android_main_call* call = (psx_android_main_call*)opaque;
++    call->result = call->fn(call->argc, call->argv);
++    return NULL;
++}
++
++int psx_android_run_main(psx_android_main_fn fn, int argc, char** argv)
++{
++    psx_android_redirect_stdio();
++
++    const char* data_dir = psx_android_resolve_data_dir(&argc, argv);
++    if (!data_dir || !data_dir[0]) {
++        fprintf(stderr, "psxrecomp: Android data directory is unavailable\n");
++        return 1;
++    }
++    mkdir(data_dir, 0700);
++    setenv("PSX_ANDROID_DATA_DIR", data_dir, 1);
++    if (chdir(data_dir) != 0)
++        fprintf(stderr, "psxrecomp: chdir(%s) failed: %s\n", data_dir,
++                strerror(errno));
++    fprintf(stdout, "psxrecomp: Android data directory: %s\n", data_dir);
++
++    /* SDL passes argv[0] = "app_process". Code that derives sidecar paths
++     * from argv[0] (keybinds.ini, for one) expects a file inside the anchor
++     * directory, so present the runtime as <data_dir>/libmain.so. */
++    static char s_argv0[4096];
++    snprintf(s_argv0, sizeof(s_argv0), "%s/libmain.so", data_dir);
++    if (argc >= 1) argv[0] = s_argv0;
++
++    psx_android_main_call call = { fn, argc, argv, 1 };
++    pthread_attr_t attr;
++    pthread_t thread;
++    if (pthread_attr_init(&attr) != 0 ||
++        pthread_attr_setstacksize(&attr, PSX_ANDROID_MAIN_STACK_BYTES) != 0 ||
++        pthread_create(&thread, &attr, psx_android_main_thread, &call) != 0) {
++        fprintf(stderr, "psxrecomp: could not start the %u MiB runtime thread\n",
++                PSX_ANDROID_MAIN_STACK_BYTES >> 20);
++        return 1;
++    }
++    pthread_attr_destroy(&attr);
++    pthread_join(thread, NULL);
++    fflush(stdout);
++    fflush(stderr);
++    return call.result;
++}
++
++const char* psx_android_data_dir(void)
++{
++    const char* dir = getenv("PSX_ANDROID_DATA_DIR");
++    return (dir && dir[0]) ? dir : NULL;
++}
++
++#else
++typedef int psx_android_unused_translation_unit;
++#endif /* __ANDROID__ */
+diff --git a/runtime/src/psx_fiber.c b/runtime/src/psx_fiber.c
+index a379eca0..86f16343 100644
+--- a/runtime/src/psx_fiber.c
++++ b/runtime/src/psx_fiber.c
+@@ -1,5 +1,6 @@
+ /*
+- * psx_fiber.c — Win32-Fiber / POSIX-ucontext backends for psx_fiber.h.
++ * psx_fiber.c — Win32-Fiber / Android stack-switch / POSIX-ucontext backends
++ * for psx_fiber.h.
+  */
+ #include "psx_fiber.h"
+ 
+@@ -34,6 +35,191 @@ psx_fiber_t psx_fiber_create(size_t stack_size, psx_fiber_entry entry, void* arg
+ void psx_fiber_switch(psx_fiber_t target) { SwitchToFiber((LPVOID)target); }
+ void psx_fiber_destroy(psx_fiber_t fiber) { if (fiber) DeleteFiber((LPVOID)fiber); }
+ 
++#elif defined(__ANDROID__)
++/* Android: bionic declares ucontext_t but implements none of getcontext /
++ * makecontext / swapcontext, so switch stacks directly. Fibers are
++ * cooperative and single-threaded (same contract as the ucontext backend):
++ * a switch saves the AAPCS64 / SysV callee-saved registers on the current
++ * stack, records the stack pointer, and resumes the target by restoring the
++ * frame at its saved stack pointer. A new fiber's stack is pre-seeded with
++ * such a frame whose return address is the entry trampoline. */
++
++#include <stdint.h>
++#include <stdlib.h>
++
++typedef struct psx_fiber_impl {
++    void*           sp;       /* saved stack pointer while not running */
++    void*           stack;    /* NULL for the thread-fiber */
++    psx_fiber_entry entry;
++    void*           arg;
++} psx_fiber_impl;
++
++static psx_fiber_impl* s_current = NULL;
++
++/* psx_android_fiber_swap(void** save_sp, void* load_sp) */
++void psx_android_fiber_swap(void** save_sp, void* load_sp);
++void psx_android_fiber_start(void);
++void psx_android_fiber_run(psx_fiber_impl* f);
++
++#if defined(__aarch64__)
++/* Frame (160 bytes): x19..x28, x29, x30, d8..d15. */
++#  define PSX_FIBER_FRAME_BYTES 160u
++__asm__(
++    ".text\n"
++    ".p2align 4\n"
++    ".globl psx_android_fiber_swap\n"
++    ".hidden psx_android_fiber_swap\n"
++    ".type psx_android_fiber_swap, %function\n"
++    "psx_android_fiber_swap:\n"
++    "    sub  sp, sp, #160\n"
++    "    stp  x19, x20, [sp, #0]\n"
++    "    stp  x21, x22, [sp, #16]\n"
++    "    stp  x23, x24, [sp, #32]\n"
++    "    stp  x25, x26, [sp, #48]\n"
++    "    stp  x27, x28, [sp, #64]\n"
++    "    stp  x29, x30, [sp, #80]\n"
++    "    stp  d8,  d9,  [sp, #96]\n"
++    "    stp  d10, d11, [sp, #112]\n"
++    "    stp  d12, d13, [sp, #128]\n"
++    "    stp  d14, d15, [sp, #144]\n"
++    "    mov  x2, sp\n"
++    "    str  x2, [x0]\n"
++    "    mov  sp, x1\n"
++    "    ldp  x19, x20, [sp, #0]\n"
++    "    ldp  x21, x22, [sp, #16]\n"
++    "    ldp  x23, x24, [sp, #32]\n"
++    "    ldp  x25, x26, [sp, #48]\n"
++    "    ldp  x27, x28, [sp, #64]\n"
++    "    ldp  x29, x30, [sp, #80]\n"
++    "    ldp  d8,  d9,  [sp, #96]\n"
++    "    ldp  d10, d11, [sp, #112]\n"
++    "    ldp  d12, d13, [sp, #128]\n"
++    "    ldp  d14, d15, [sp, #144]\n"
++    "    add  sp, sp, #160\n"
++    "    ret\n"
++    ".size psx_android_fiber_swap, .-psx_android_fiber_swap\n"
++    "\n"
++    ".p2align 4\n"
++    ".globl psx_android_fiber_start\n"
++    ".hidden psx_android_fiber_start\n"
++    ".type psx_android_fiber_start, %function\n"
++    "psx_android_fiber_start:\n"
++    "    mov  x0, x19\n"
++    "    bl   psx_android_fiber_run\n"
++    "    brk  #0\n"
++    ".size psx_android_fiber_start, .-psx_android_fiber_start\n");
++
++static void* psx_fiber_seed_stack(psx_fiber_impl* f, size_t stack_size)
++{
++    uintptr_t top = ((uintptr_t)f->stack + stack_size) & ~(uintptr_t)15u;
++    uint64_t* frame = (uint64_t*)(top - PSX_FIBER_FRAME_BYTES);
++    for (unsigned i = 0; i < PSX_FIBER_FRAME_BYTES / 8u; i++) frame[i] = 0;
++    frame[0]  = (uint64_t)(uintptr_t)f;                        /* x19 */
++    frame[10] = 0;                                             /* x29 */
++    frame[11] = (uint64_t)(uintptr_t)&psx_android_fiber_start; /* x30 */
++    return frame;
++}
++#elif defined(__x86_64__)
++/* Frame (56 bytes): r15, r14, r13, r12, rbx, rbp, return address. */
++__asm__(
++    ".text\n"
++    ".p2align 4\n"
++    ".globl psx_android_fiber_swap\n"
++    ".hidden psx_android_fiber_swap\n"
++    ".type psx_android_fiber_swap, @function\n"
++    "psx_android_fiber_swap:\n"
++    "    pushq %rbp\n"
++    "    pushq %rbx\n"
++    "    pushq %r12\n"
++    "    pushq %r13\n"
++    "    pushq %r14\n"
++    "    pushq %r15\n"
++    "    movq  %rsp, (%rdi)\n"
++    "    movq  %rsi, %rsp\n"
++    "    popq  %r15\n"
++    "    popq  %r14\n"
++    "    popq  %r13\n"
++    "    popq  %r12\n"
++    "    popq  %rbx\n"
++    "    popq  %rbp\n"
++    "    ret\n"
++    ".size psx_android_fiber_swap, .-psx_android_fiber_swap\n"
++    "\n"
++    ".p2align 4\n"
++    ".globl psx_android_fiber_start\n"
++    ".hidden psx_android_fiber_start\n"
++    ".type psx_android_fiber_start, @function\n"
++    "psx_android_fiber_start:\n"
++    "    movq  %rbx, %rdi\n"
++    "    call  psx_android_fiber_run\n"
++    "    ud2\n"
++    ".size psx_android_fiber_start, .-psx_android_fiber_start\n");
++
++static void* psx_fiber_seed_stack(psx_fiber_impl* f, size_t stack_size)
++{
++    uintptr_t top = ((uintptr_t)f->stack + stack_size) & ~(uintptr_t)15u;
++    /* After the six pops and ret, %rsp = top - 16: 16-byte aligned at the
++     * trampoline's call, as the SysV ABI requires. */
++    uint64_t* frame = (uint64_t*)(top - 72u);
++    for (unsigned i = 0; i < 9u; i++) frame[i] = 0;
++    frame[4] = (uint64_t)(uintptr_t)f;                         /* rbx */
++    frame[6] = (uint64_t)(uintptr_t)&psx_android_fiber_start;  /* ret */
++    return frame;
++}
++#else
++#  error "psx_fiber: Android builds support arm64-v8a and x86_64 only"
++#endif
++
++void psx_android_fiber_run(psx_fiber_impl* f)
++{
++    f->entry(f->arg);
++    /* The BIOS thread entry never returns normally (see the ucontext
++     * trampoline below). Reaching here is a bug. */
++    abort();
++}
++
++psx_fiber_t psx_fiber_convert_thread(void)
++{
++    if (!s_current) {
++        psx_fiber_impl* f = (psx_fiber_impl*)calloc(1, sizeof(*f));
++        if (!f) return NULL;
++        s_current = f;   /* runs on the real thread stack */
++    }
++    return (psx_fiber_t)s_current;
++}
++
++psx_fiber_t psx_fiber_current(void) { return (psx_fiber_t)s_current; }
++
++psx_fiber_t psx_fiber_create(size_t stack_size, psx_fiber_entry entry, void* arg)
++{
++    if (stack_size < 65536u) stack_size = 65536u;
++    psx_fiber_impl* f = (psx_fiber_impl*)calloc(1, sizeof(*f));
++    if (!f) return NULL;
++    f->stack = malloc(stack_size);
++    if (!f->stack) { free(f); return NULL; }
++    f->entry = entry;
++    f->arg   = arg;
++    f->sp    = psx_fiber_seed_stack(f, stack_size);
++    return (psx_fiber_t)f;
++}
++
++void psx_fiber_switch(psx_fiber_t target)
++{
++    psx_fiber_impl* to   = (psx_fiber_impl*)target;
++    psx_fiber_impl* from = s_current;
++    if (!to || !from || to == from) return;
++    s_current = to;
++    psx_android_fiber_swap(&from->sp, to->sp);
++}
++
++void psx_fiber_destroy(psx_fiber_t fiber)
++{
++    psx_fiber_impl* f = (psx_fiber_impl*)fiber;
++    if (!f) return;
++    free(f->stack);
++    free(f);
++}
++
+ #else /* POSIX: ucontext */
+ 
+ #ifndef _XOPEN_SOURCE

@@ -25,3 +25,10 @@ Release ZIPs are separate from Git source publication. Build an isolated setup
 host using `tools/package_windows.py`; it intentionally refuses to reuse an
 existing snapshot. Inspect the resulting archive before uploading it. The public v0.1.0 setup kit includes the final locked-digital controller
 defaults. Older local rendering-fix ZIPs should not be uploaded as this release.
+
+Android APKs are never published. They link code generated from the
+builder's own disc, so `tools/android.py` builds them only into the ignored
+`android/app/build/` directory for installation on the builder's own devices.
+The Android compile-check workflow builds without generated code and uploads
+nothing. SDL3's Android Java sources are downloaded at the pinned digest into
+the ignored `android/third_party/`; the audit rejects them if staged.
