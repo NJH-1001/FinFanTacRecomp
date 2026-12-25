@@ -14,7 +14,8 @@
   "start": {
     "program": ["Final_Fantasy_Tactics_Recompiled.exe", "Final_Fantasy_Tactics_Recompiled"],
     "args": ["--disc", "{input:game}", "--memcard-dir", "{data}/saves", "--no-launcher"],
-    "env": { "RETCOMM_DATA_HOME": "{data}/cache/retcomm" }
+    "env": { "RETCOMM_DATA_HOME": "{data}/cache/retcomm" },
+    "opens": "game"
   },
   "prepare": {
     "program": ["Final_Fantasy_Tactics_Recompiled.exe", "Final_Fantasy_Tactics_Recompiled"],
@@ -46,5 +47,16 @@
         { "label": "On", "args": ["--launcher"] }
       ]
     }
-  ]
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "minimum": { "os": "Windows 10 or 11, x86-64", "cpu": "Intel or AMD processor" }
+    },
+    "linux": { "minimum": { "os": "Linux x86-64" } },
+    "macos": {
+      "version": "11",
+      "minimum": { "os": "macOS 11 or newer", "cpu": "Apple Silicon or Intel" }
+    }
+  }
 }
