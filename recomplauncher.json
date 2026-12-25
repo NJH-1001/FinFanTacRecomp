@@ -1,0 +1,62 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Final Fantasy Tactics Recompiled",
+  "repo": "NJH-1001/FinFanTacRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Redump-style CUE sheet (.cue, with its .bin next to it) of the USA release, serial SCUS-94221.",
+      "formats": [{ "type": "file", "extensions": ["cue"] }],
+      "check": { "ids": ["SCUS-94221"] }
+    }
+  ],
+  "start": {
+    "program": ["Final_Fantasy_Tactics_Recompiled.exe", "Final_Fantasy_Tactics_Recompiled"],
+    "args": ["--disc", "{input:game}", "--memcard-dir", "{data}/saves", "--no-launcher"],
+    "env": { "RETCOMM_DATA_HOME": "{data}/cache/retcomm" },
+    "opens": "game"
+  },
+  "prepare": {
+    "program": ["Final_Fantasy_Tactics_Recompiled.exe", "Final_Fantasy_Tactics_Recompiled"],
+    "args": ["--prepare", "--disc={input:game}", "--download-toolchain"],
+    "env": { "RETCOMM_DATA_HOME": "{data}/cache/retcomm" },
+    "label": "Building the game from your disc (the first time it also downloads a compiler)",
+    "done": ["{install}/build-release/prepare-built.txt"]
+  },
+  "saves": ["{data}/saves"],
+  "settings": [
+    {
+      "id": "renderer",
+      "label": "Renderer",
+      "in": "args",
+      "help": "Software is the default and the most tested. OpenGL has been checked with 2x supersampling in the opening scenes.",
+      "choices": [
+        { "label": "Game's option", "args": [] },
+        { "label": "Software", "args": ["--renderer", "software"] },
+        { "label": "OpenGL", "args": ["--renderer", "opengl"] }
+      ]
+    },
+    {
+      "id": "game_launcher",
+      "label": "Game's own launcher window",
+      "in": "args",
+      "help": "On shows the game's window before it starts, for controller bindings, BIOS and memory cards.",
+      "choices": [
+        { "label": "Off", "args": [] },
+        { "label": "On", "args": ["--launcher"] }
+      ]
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "minimum": { "os": "Windows 10 or 11, x86-64", "cpu": "Intel or AMD processor" }
+    },
+    "linux": { "minimum": { "os": "Linux x86-64" } },
+    "macos": {
+      "version": "11",
+      "minimum": { "os": "macOS 11 or newer", "cpu": "Apple Silicon or Intel" }
+    }
+  }
+}
