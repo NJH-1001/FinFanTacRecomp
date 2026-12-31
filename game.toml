@@ -47,6 +47,12 @@ aspect_ratio = "4:3"
 # actual GTE projection activity; plain 2D screens and FMVs stay at 4:3.
 [widescreen]
 gte_game_mode = true
+# FFT draws its maps without perspective GTE projection, so shots with no
+# characters on screen looked "2D" and fell back to 4:3 mid-scene. Go by the
+# loaded program instead: this word is 0x80068888 only while BATTLE.BIN (battles
+# and story scenes) is in RAM; WLDCORE.BIN and OPEN.BIN differ.
+gameplay_state_addr = "0x80067000"
+gameplay_state_values = ["0x80068888"]
 native_wide = true
 
 [controller]
